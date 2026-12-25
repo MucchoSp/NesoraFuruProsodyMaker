@@ -1,0 +1,2 @@
+#pragma once
+inline constexpr char DefaultRules[] = R"json(@DEFAULT_RULES@)json";
