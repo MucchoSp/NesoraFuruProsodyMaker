@@ -1,6 +1,7 @@
 #include "Editor.h"
 #include "Graph.h"
 #include <wx/dcbuffer.h>
+#include <wx/choicdlg.h>
 #include <wx/display.h>
 #include <wx/filename.h>
 #include <wx/file.h>
@@ -12,6 +13,38 @@ namespace {
 const wxColour ink("#1C314B"), muted("#5A6F89"), accent("#155EC2"), paper("#F1F5FA");
 enum { Folder = wxID_HIGHEST+1, Reset, JsonView, Voice, Dictionary, Play, Compare, StopSound };
 const wxString title = wxS("音諳ふる　韻律制作器");
+
+// One level only. A character owns voices/<style>/voice.json.
+std::vector<fs::path> Styles(const fs::path& character) {
+    std::vector<fs::path> result;
+    std::error_code ec;
+    for (fs::directory_iterator it(character / "voices", ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code error;
+        if (fs::is_regular_file(it->path() / "voice.json", error)) result.push_back(it->path());
+    }
+    std::sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
+        const bool first = a.filename() == "default", second = b.filename() == "default";
+        return first != second ? first : a < b;
+    });
+    return result;
+}
+
+wxString FolderLabel(const fs::path& folder, bool nested) {
+    const auto character = folder.parent_path().parent_path();
+    if (!nested) return Name(folder.filename());
+    auto name = Name(character.filename());
+    try {
+        const auto profile = Json::parse(ReadFile(character / "profile.json"));
+        const auto label = profile.value("name", std::string{});
+        if (!label.empty()) name = Text(label);
+    } catch (const std::exception&) {}
+    return name + "  /  " + Name(folder.filename());
+}
+
+bool IsStyle(const fs::path& dir) {
+    const auto container = dir.parent_path();
+    return container.filename() == "voices" && container.parent_path().parent_path().filename() == "voices";
+}
 
 wxString Number(double n) {
     return wxString::FromDouble(n, -1);
@@ -218,7 +251,7 @@ void Editor::SelectPhone(const std::string& phone) {
     phonePage_->Refresh();
 }
 
-Editor::Editor(const fs::path& initial) : wxFrame(nullptr, wxID_ANY, title), timer_(this), playing_(this) {
+Editor::Editor(const fs::path& initial) : wxFrame(nullptr, wxID_ANY, title), linkTimer_(this), timer_(this), playing_(this) {
     BuildMenus();
     auto* parent = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxVSCROLL | wxTAB_TRAVERSAL);
     parent->SetBackgroundColour(paper);
@@ -248,7 +281,7 @@ Editor::Editor(const fs::path& initial) : wxFrame(nullptr, wxID_ANY, title), tim
     auto gap = FromDIP(8);
     auto add = [&](wxWindow* w, int stretch = 0) { top->Add(w, stretch, wxALIGN_CENTER_VERTICAL | wxRIGHT, gap); };
     add(Label(preview, wxS("試聴"), true));
-    voice_ = new wxChoice(preview, wxID_ANY, wxDefaultPosition, FromDIP(wxSize(165, -1)));
+    voice_ = new wxChoice(preview, wxID_ANY, wxDefaultPosition, FromDIP(wxSize(226, -1)));
     voice_->SetName(wxS("試聴する声"));
     add(voice_);
     add(Button(preview, wxS("声を選ぶ…"), [this] { PickVoice(); }, 94));
@@ -282,6 +315,14 @@ Editor::Editor(const fs::path& initial) : wxFrame(nullptr, wxID_ANY, title), tim
     auto* examples = new wxButton(preview, wxID_ANY, wxS("例文 ▾"), wxDefaultPosition, FromDIP(wxSize(82, 30)));
     examples->Bind(wxEVT_BUTTON, [this, examples](wxCommandEvent&) { Examples(examples); });
     row->Add(examples, 0, wxALIGN_CENTER_VERTICAL);
+    share_ = new wxCheckBox(preview, wxID_ANY, wxS("制作器と連携"), wxDefaultPosition, FromDIP(wxSize(190, -1)));
+    share_->SetToolTip(wxS("声制作器で同じ話し方を開くと、保存前の声と韻律を両方で試聴できます。"));
+#ifdef __WXMSW__
+    share_->SetValue(true);
+#else
+    share_->Disable();
+#endif
+    row->Add(share_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, gap);
     box->Add(row, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(12));
     auto* legend = new wxBoxSizer(wxHORIZONTAL);
     legend->Add(Label(preview, wxS("基本周波数  F0  (Hz)"), true), 0, wxALIGN_CENTER_VERTICAL);
@@ -322,7 +363,14 @@ Editor::Editor(const fs::path& initial) : wxFrame(nullptr, wxID_ANY, title), tim
     input_->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { ContextChanged(); });
     input_->Bind(wxEVT_TEXT_ENTER, [this](wxCommandEvent&) { Start(true); });
     voice_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) { ContextChanged(); });
-    adjust_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) { ContextChanged(); });
+    adjust_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) { manualAdjust_ = true; ContextChanged(); });
+    share_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) { ContextChanged(); });
+    Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
+        if (UpdateLink()) {
+            baseline_.clear();
+            Schedule();
+        }
+    }, linkTimer_.GetId());
     mode_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
         const auto last = input_->GetValue();
         input_->SetValue(alternate_);
@@ -340,6 +388,7 @@ Editor::Editor(const fs::path& initial) : wxFrame(nullptr, wxID_ANY, title), tim
     Centre();
     Sync();
     if (!initial.empty()) Open(initial);
+    linkTimer_.Start(180);
 }
 
 void Editor::BuildMenus() {
@@ -375,6 +424,7 @@ void Editor::BuildMenus() {
         case wxID_NEW:
             if (Confirm()) {
                 path_.clear();
+                fileLabel_.clear();
                 baseline_.clear();
                 doc_.Load(Defaults());
                 Sync();
@@ -413,7 +463,7 @@ void Editor::Sync() {
 
 void Editor::Edited() {
     const auto name = path_.empty() ? wxString(wxS("新しい韻律")) :
-        Name(path_.parent_path().filename()) + "  /  " + Name(path_.filename());
+        fileLabel_;
     title_->SetLabel((doc_.Dirty() ? wxString(wxS("●  ")) : wxString()) + name);
     title_->SetToolTip(Name(path_));
     SetTitle((doc_.Dirty() ? "* " : "") + name + wxS("  —  ") + title);
@@ -423,6 +473,7 @@ void Editor::Edited() {
     GetMenuBar()->Enable(wxID_UNDO, doc_.CanUndo());
     GetMenuBar()->Enable(wxID_REDO, doc_.CanRedo());
     GetMenuBar()->Enable(Compare, doc_.Dirty());
+    if (UpdateLink()) baseline_.clear();
     Schedule();
 }
 
@@ -467,6 +518,7 @@ bool Editor::Save(bool saveAs) {
             throw std::runtime_error("ファイルを保存できません。保存先を確認してください。");
         path_ = path;
         directory_ = path.parent_path();
+        fileLabel_ = FolderLabel(directory_, IsStyle(directory_)) + "  /  " + Name(path.filename());
         doc_.MarkSaved();
         baseline_.clear();
         Edited();
@@ -480,7 +532,7 @@ bool Editor::Save(bool saveAs) {
 
 void Editor::PickFile(bool folder) {
     if (folder) {
-        wxDirDialog dialog(this, wxS("声のフォルダーを開く"), Name(directory_), wxDD_DIR_MUST_EXIST);
+        wxDirDialog dialog(this, wxS("キャラクターまたは話し方のフォルダーを開く"), Name(directory_), wxDD_DIR_MUST_EXIST);
         if (dialog.ShowModal() == wxID_OK) Open(Path(dialog.GetPath()));
     } else {
         wxFileDialog dialog(this, wxS("韻律を開く"), Name(directory_), "prosody.json",
@@ -491,9 +543,25 @@ void Editor::PickFile(bool folder) {
 
 void Editor::Open(fs::path path) {
     try {
-        path = fs::absolute(path);
+        path = fs::absolute(path).lexically_normal();
+        if (path.filename().empty()) path = path.parent_path();
+        if (path.filename() == "voice.json" && fs::is_regular_file(path)) path = path.parent_path();
         const bool folder = fs::is_directory(path);
-        if (folder) path /= "prosody.json";
+        if (folder) {
+            if (!fs::is_regular_file(path / "voice.json")) {
+                const auto styles = Styles(path);
+                if (styles.size() == 1) path = styles.front();
+                else if (!styles.empty()) {
+                    wxArrayString choices;
+                    for (const auto& style : styles) choices.Add(Name(style.filename()));
+                    const int chosen = wxGetSingleChoiceIndex(wxS("編集する話し方を選んでください。"),
+                                                              Name(path.filename()), choices, this);
+                    if (chosen == wxNOT_FOUND) return;
+                    path = styles[chosen];
+                }
+            }
+            path /= "prosody.json";
+        }
         const bool fresh = folder && !fs::exists(path);
         if (fresh && !fs::is_regular_file(path.parent_path() / "voice.json"))
             throw std::runtime_error("voice.json または prosody.json のあるフォルダーを選択してください。");
@@ -503,11 +571,11 @@ void Editor::Open(fs::path path) {
         baseline_.clear();
         path_ = path;
         directory_ = path.parent_path();
+        fileLabel_ = FolderLabel(directory_, IsStyle(directory_)) + "  /  " + Name(path.filename());
         auto voice = directory_ / "voice.json";
+        if (fresh) fileLabel_ += wxS(" （新規）");
         if (fs::is_regular_file(voice)) ChooseVoice(voice);
         Sync();
-        if (fresh) wxMessageBox(wxS("この声にはまだ prosody.json がありません。初期値で開きました。保存すると作成されます。"),
-                                title, wxOK | wxICON_INFORMATION, this);
     } catch (const std::exception& e) {
         wxMessageBox(Text(e.what()), wxS("韻律を開けませんでした"), wxOK | wxICON_ERROR, this);
     }
@@ -532,26 +600,42 @@ void Editor::DiscoverVoices() {
     directory_ = home / "voices";
     dictionary_ = home / "dictionaries" / "open_jtalk_dic_utf_8-1.11";
     std::error_code ec;
-    std::vector<fs::path> found;
+    std::vector<fs::path> characters;
     for (fs::directory_iterator it(directory_, ec), end; !ec && it != end; it.increment(ec)) {
-        const auto path = it->path() / "voice.json";
-        if (fs::is_regular_file(path, ec)) found.push_back(path);
+        std::error_code error;
+        if (it->is_directory(error)) characters.push_back(it->path());
     }
-    std::sort(found.begin(), found.end());
-    for (const auto& path : found) ChooseVoice(path);
-    if (!found.empty()) voice_->SetSelection(0);
-    const auto yura = directory_ / "NesoraYura" / "voice.json";
-    if (fs::is_regular_file(yura, ec)) ChooseVoice(yura);
+    std::sort(characters.begin(), characters.end());
+    for (const auto& character : characters) {
+        for (const auto& style : Styles(character)) ChooseVoice(style / "voice.json");
+        const auto legacy = character / "voice.json";
+        if (fs::is_regular_file(legacy, ec)) ChooseVoice(legacy);
+    }
+    if (!voices_.empty()) voice_->SetSelection(0);
+    const auto yura = directory_ / "NesoraYura";
+    for (const auto& path : {yura / "voices" / "default" / "voice.json", yura / "voice.json"}) {
+        if (fs::is_regular_file(path, ec)) {
+            ChooseVoice(path);
+            break;
+        }
+    }
 }
 
 void Editor::ChooseVoice(const fs::path& path) {
     auto it = std::find(voices_.begin(), voices_.end(), path);
     if (it == voices_.end()) {
-        auto label = Name(path.filename() == "voice.json" ? path.parent_path().filename() : path.stem());
-        try {
-            const auto data = Json::parse(ReadFile(path));
-            if (data.contains("name")) label = Text(data.at("name").get<std::string>()) + "  /  " + label;
-        } catch (const std::exception&) {}
+        const auto folder = path.parent_path();
+        auto label = Name(path.stem());
+        if (path.filename() == "voice.json") {
+            const bool nested = IsStyle(folder);
+            label = FolderLabel(folder, nested);
+            if (!nested) {
+                try {
+                    auto name = Json::parse(ReadFile(path)).value("name", std::string{});
+                    if (!name.empty()) label = Text(name) + "  /  " + label;
+                } catch (const std::exception&) {}
+            }
+        }
         voices_.push_back(path);
         voice_->Append(label);
         voice_->SetSelection(voices_.size() - 1);
@@ -589,6 +673,7 @@ void Editor::Examples(wxButton* button) {
 }
 
 Editor::~Editor() {
+    linkTimer_.Stop();
     timer_.Stop();
     if (job_) job_->Disconnect();
     wxSound::Stop();
@@ -599,7 +684,32 @@ void Editor::Status(const wxString& text) {
     GetStatusBar()->SetToolTip(text);
 }
 
+bool Editor::UpdateLink() {
+    const auto index = voice_->GetSelection();
+    fs::path folder;
+    if (share_->IsChecked() && !path_.empty() && index != wxNOT_FOUND) {
+        const auto& selected = voices_[index];
+        std::error_code ec;
+        if (fs::equivalent(path_.parent_path() / "voice.json", selected, ec))
+            folder = path_.parent_path();
+    }
+    const auto previous = link_.Peer();
+    auto exchange = [&] {
+        return link_.Exchange(folder, folder.empty() ? std::string{} :
+            Json{{"rules", doc_.Current()}, {"adjust", adjust_->IsChecked()}}.dump());
+    };
+    auto state = exchange();
+    // Follow voice pitch while paired, unless the user chose a correction mode.
+    if (!manualAdjust_ && adjust_->IsChecked() != !link_.Peer().empty()) {
+        adjust_->SetValue(!link_.Peer().empty());
+        state = exchange();
+    }
+    ShowLinkState(share_, state);
+    return previous != link_.Peer();
+}
+
 void Editor::ContextChanged() {
+    UpdateLink();
     baseline_.clear();
     Schedule();
 }
@@ -631,6 +741,7 @@ void Editor::Stop() {
 
 void Editor::Start(bool listen, bool saved) {
     timer_.Stop();
+    if (UpdateLink()) baseline_.clear();
     if (listen) {
         StopAudio();
         ++generation_;
@@ -655,11 +766,12 @@ void Editor::Start(bool listen, bool saved) {
         return;
     }
     const auto voice = index == wxNOT_FOUND ? fs::path{} : voices_[index];
-    const Json request = {
+    Json request = {
         {"rules", saved ? doc_.Saved() : doc_.Current()}, {"text", text.utf8_string()},
         {"dictionary", dictionary_.u8string()}, {"voice", voice.u8string()},
         {"adjust", adjust_->IsChecked()}, {"sound", listen}, {"aques", mode_->GetSelection() == 1}
     };
+    if (!link_.Peer().empty()) request["voiceDraft"] = link_.Peer();
     Status(listen ? wxS("合成しています…") : wxS("韻律を解析しています…"));
     try {
         job_ = PreviewJob::Start(request, [this, saved, id = generation_](Result result) {

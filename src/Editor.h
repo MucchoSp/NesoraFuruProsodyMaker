@@ -1,6 +1,7 @@
 #pragma once
 #include "Preview.h"
 #include <wx/wx.h>
+#include "MakerLink.h"
 #include <wx/notebook.h>
 #include <wx/sound.h>
 #include <wx/stopwatch.h>
@@ -37,6 +38,7 @@ private:
 
     Document doc_;
     fs::path path_, directory_, dictionary_;
+    wxString fileLabel_;
     std::vector<fs::path> voices_;
     wxStaticText *title_, *detail_, *readout_;
     wxNotebook* tabs_;
@@ -49,7 +51,11 @@ private:
     wxButton *undo_, *redo_, *play_, *compare_, *stop_;
     wxChoice *mode_, *voice_;
     wxTextCtrl* input_;
-    wxCheckBox* adjust_;
+    wxCheckBox *adjust_, *share_;
+    MakerLink link_{MakerLink::Side::Prosody};
+    wxTimer linkTimer_;
+    bool manualAdjust_ = false;
+    bool UpdateLink();
     Graph* graph_;
     wxTimer timer_, playing_;
     wxStopWatch watch_;

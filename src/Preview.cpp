@@ -75,8 +75,9 @@ Json Render(const fs::path& file) {
     if (NESORA(prosody_get_frame_count)(p) == 0) throw std::runtime_error("読み上げる音がありません。");
     if (adjust || sound) {
         auto voice = fs::u8path(request.at("voice").get<std::string>());
-        if (!File(voice)) throw std::runtime_error("「声を選ぶ」から voice.json を選択してください。");
-        const auto data = Json::parse(ReadFile(voice));
+        const bool linked = request.contains("voiceDraft");
+        if (!linked && !File(voice)) throw std::runtime_error("「声を選ぶ」から voice.json を選択してください。");
+        const auto data = Json::parse(linked ? request.at("voiceDraft").get<std::string>() : ReadFile(voice));
         if (!data.contains("consonants") || !data.contains("formants"))
             throw std::runtime_error("選んだファイルは音諳ふるの声ではありません。");
         check(NESORA(load_voice_json)(h, data.dump().c_str()));

@@ -34,6 +34,12 @@ add_library(Rules STATIC src/Rules.cpp)
 target_include_directories(Rules PUBLIC src "${JSON_INCLUDE}" PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 
 add_executable(NesoraFuruProsodyMaker WIN32 src/App.cpp src/Editor.cpp src/Graph.cpp src/Preview.cpp)
+# The entry point allocates the frame. Keep both objects in sync even if
+# Ninja cannot parse localized MSVC /showIncludes messages.
+if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
+    set_property(SOURCE src/App.cpp src/Editor.cpp APPEND PROPERTY OBJECT_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/Editor.h" "${CMAKE_CURRENT_SOURCE_DIR}/src/MakerLink.h")
+endif()
 target_include_directories(NesoraFuruProsodyMaker PRIVATE "${NESORA_SOURCE}/src")
 target_link_libraries(NesoraFuruProsodyMaker PRIVATE Rules wx::core wx::base)
 if(WIN32 AND EXISTS "${WX_SOURCE}/include/wx/msw/wx.rc")

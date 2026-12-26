@@ -14,12 +14,19 @@ args = parser.parse_args()
 app, root = args.app.resolve(), args.root.resolve()
 
 
-def preview(text, settings, kana=False, adjust=False, sound=False, invalid=False):
+voice = root / "voices/NesoraYura/voices/default/voice.json"
+if not voice.is_file():
+    voice = root / "voices/NesoraYura/voice.json"
+
+
+def preview(text, settings, kana=False, adjust=False, sound=False, invalid=False, draft=None):
     with tempfile.TemporaryDirectory() as work:
         request = Path(work) / "試聴"
         job = dict(text=text, aques=kana, rules=settings, adjust=adjust, sound=sound,
                    dictionary=str(root / "dictionaries/open_jtalk_dic_utf_8-1.11"),
-                   voice=str(root / "voices/NesoraYura/voice.json"))
+                   voice=str(voice))
+        if draft is not None:
+            job["voiceDraft"] = json.dumps(draft)
         request.write_text(json.dumps(job), encoding="utf-8")
         result = subprocess.run([app, "--preview", request], timeout=30)
         if invalid:
@@ -44,6 +51,13 @@ high = preview(text, {"pitch": {"baseHz": 250}})
 assert all(math.isclose(x * 1.25, y) for x, y in zip(base["f0"], high["f0"]))
 adjusted = preview(text, {}, adjust=True, sound=True)
 assert adjusted["f0"] != base["f0"]
+original = voice.read_bytes()
+draft = json.loads(original)
+draft.update(matchVoiceF0=True, f0=310, intonationScale=0)
+linked = preview(text, {}, adjust=True, sound=True, draft=draft)
+assert all(math.isclose(x, 310) for x in linked["f0"] if x > 0)
+assert preview(text, {}, adjust=False, draft=draft)["f0"] == base["f0"]
+assert voice.read_bytes() == original
 kana = preview("カ'ガ、アメ？", {"duration": {"phoneMs": {"k": 90}}}, kana=True, sound=True)
 assert kana["phones"][1]["end_frame"] - kana["phones"][1]["begin_frame"] == 18
 preview("ア", {"pitch": {"baseHz": 0}}, invalid=True)
