@@ -1,5 +1,5 @@
 #include "Preview.h"
-#include <NesoraCAPI.h>
+#include <NesoraMakerEngine.h>
 #include <NesoraWave.h>
 #include <memory>
 #include <wx/dynlib.h>
@@ -41,13 +41,12 @@ Json Render(const fs::path& file) {
     const auto dict = fs::u8path(request.at("dictionary").get<std::string>());
     if (!dict.is_absolute() || !File(dict / "sys.dic"))
         throw std::runtime_error("「試聴」メニューから Open JTalk の辞書フォルダーを選択してください。");
-    const auto filename = Path(wxDynamicLibrary::CanonicalizeName("NesoraFuruLib"));
-    auto library = Exe().parent_path() / filename;
-    const auto install = Installation();
-    if (!File(library) && !install.empty()) library = install / "nesora" / filename;
     wxDynamicLibrary dll;
-    if (!File(library) || !dll.Load(Name(library), wxDL_VERBATIM | wxDL_NOW))
-        throw std::runtime_error("韻律制作器と同じ場所に prosody.json 対応版の NesoraFuruLib を置いてください。");
+    const auto voice = fs::u8path(request.value("voice", ""));
+    const bool linked = request.contains("voiceDraft");
+    const auto data = linked ? Json::parse(request.at("voiceDraft").get<std::string>())
+                             : File(voice) ? Json::parse(ReadFile(voice)) : Json::object();
+    nesora::maker::LoadEngine(dll, Installation(), data);
 
 #define NESORA(name) Api<decltype(&nesora_##name)>(dll, "nesora_" #name)
     const auto lastError = NESORA(get_last_error);
@@ -74,10 +73,7 @@ Json Render(const fs::path& file) {
     check(analyze(h, text.c_str(), p));
     if (NESORA(prosody_get_frame_count)(p) == 0) throw std::runtime_error("読み上げる音がありません。");
     if (adjust || sound) {
-        auto voice = fs::u8path(request.at("voice").get<std::string>());
-        const bool linked = request.contains("voiceDraft");
         if (!linked && !File(voice)) throw std::runtime_error("「声を選ぶ」から voice.json を選択してください。");
-        const auto data = Json::parse(linked ? request.at("voiceDraft").get<std::string>() : ReadFile(voice));
         if (!data.contains("consonants") || !data.contains("formants"))
             throw std::runtime_error("選んだファイルは音諳ふるの声ではありません。");
         check(NESORA(load_voice_json)(h, data.dump().c_str()));
@@ -110,30 +106,7 @@ Json Render(const fs::path& file) {
 } // namespace
 
 fs::path Installation() {
-    wxString home;
-#ifdef __WXMSW__
-    if (wxGetEnv("LOCALAPPDATA", &home)) home += "/Nesora/NesoraFuru";
-#elif defined(__WXOSX__)
-    home = wxGetHomeDir() + "/Library/Application Support/Nesora/NesoraFuru";
-#else
-    if (!wxGetEnv("XDG_CONFIG_HOME", &home)) home = wxGetHomeDir() + "/.config";
-    home += "/nesora/NesoraFuru";
-#endif
-    std::ifstream location(Path(home) / "location.txt");
-    std::string version, path;
-    auto installed = [](const fs::path& p) {
-        std::error_code ec;
-        return p.is_absolute() && fs::is_directory(p / "dictionaries", ec);
-    };
-    if (std::getline(location, version) && version == "1" && std::getline(location, path) &&
-        installed(fs::u8path(path))) return fs::u8path(path);
-    for (auto key : {wxS("NESORA_FURU_PATH"), wxS("NESORA_FURU_ROOT")}) {
-        wxString value;
-        if (wxGetEnv(key, &value) && installed(Path(value))) return Path(value);
-    }
-    for (auto dir = Exe().parent_path(); dir.has_relative_path(); dir = dir.parent_path())
-        if (installed(dir)) return dir;
-    return {};
+    return nesora::maker::Installation();
 }
 
 int RunPreview(const fs::path& file) {

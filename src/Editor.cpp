@@ -1,3 +1,4 @@
+#include <NesoraStyle.h>
 #include "Editor.h"
 #include "Graph.h"
 #include <wx/dcbuffer.h>
@@ -11,22 +12,11 @@
 
 namespace {
 const wxColour ink("#1C314B"), muted("#5A6F89"), accent("#155EC2"), paper("#F1F5FA");
-enum { Folder = wxID_HIGHEST+1, Reset, JsonView, Voice, Dictionary, Play, Compare, StopSound };
+enum { Folder = wxID_HIGHEST+1, Reset, ExpandRules, JsonView, Voice, Dictionary, Play, Compare, StopSound };
 const wxString title = wxS("音諳ふる　韻律制作器");
 
-// One level only. A character owns voices/<style>/voice.json.
-std::vector<fs::path> Styles(const fs::path& character) {
-    std::vector<fs::path> result;
-    std::error_code ec;
-    for (fs::directory_iterator it(character / "voices", ec), end; !ec && it != end; it.increment(ec)) {
-        std::error_code error;
-        if (fs::is_regular_file(it->path() / "voice.json", error)) result.push_back(it->path());
-    }
-    std::sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
-        const bool first = a.filename() == "default", second = b.filename() == "default";
-        return first != second ? first : a < b;
-    });
-    return result;
+wxString StyleLabel(const fs::path& folder) {
+    return Text(nesora::styles::Label(nesora::styles::Metadata(folder / "voice.json"), folder));
 }
 
 wxString FolderLabel(const fs::path& folder, bool nested) {
@@ -38,7 +28,7 @@ wxString FolderLabel(const fs::path& folder, bool nested) {
         const auto label = profile.value("name", std::string{});
         if (!label.empty()) name = Text(label);
     } catch (const std::exception&) {}
-    return name + "  /  " + Name(folder.filename());
+    return name + "  /  " + StyleLabel(folder);
 }
 
 bool IsStyle(const fs::path& dir) {
@@ -399,6 +389,7 @@ void Editor::BuildMenus() {
     file->Append(Folder, wxS("声のフォルダーを開く…\tCtrl+Shift+O"));
     file->AppendSeparator();
     file->Append(wxID_SAVE, wxS("保存\tCtrl+S"));
+    file->Append(ExpandRules, wxS("全パラメーターを展開して保存…"));
     file->Append(wxID_SAVEAS, wxS("名前を付けて保存…\tCtrl+Shift+S"));
     file->AppendSeparator();
     file->Append(wxID_EXIT, wxS("終了"));
@@ -433,6 +424,15 @@ void Editor::BuildMenus() {
         case wxID_OPEN: PickFile(false); break;
         case Folder: PickFile(true); break;
         case wxID_SAVE: Save(false); break;
+        case ExpandRules:
+            if (wxMessageBox(wxS("省略した項目を現在の初期値で補い、全項目を保存しますか？"),
+                             title, wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION, this) == wxYES) {
+                auto before = doc_;
+                doc_.Expand();
+                if (!Save(false)) doc_ = std::move(before);
+                Sync();
+            }
+            break;
         case wxID_SAVEAS: Save(true); break;
         case wxID_EXIT: Close(); break;
         case wxID_UNDO: History(false); break;
@@ -549,11 +549,11 @@ void Editor::Open(fs::path path) {
         const bool folder = fs::is_directory(path);
         if (folder) {
             if (!fs::is_regular_file(path / "voice.json")) {
-                const auto styles = Styles(path);
+                const auto styles = nesora::styles::List(path);
                 if (styles.size() == 1) path = styles.front();
                 else if (!styles.empty()) {
                     wxArrayString choices;
-                    for (const auto& style : styles) choices.Add(Name(style.filename()));
+                    for (const auto& style : styles) choices.Add(StyleLabel(style));
                     const int chosen = wxGetSingleChoiceIndex(wxS("編集する話し方を選んでください。"),
                                                               Name(path.filename()), choices, this);
                     if (chosen == wxNOT_FOUND) return;
@@ -607,18 +607,15 @@ void Editor::DiscoverVoices() {
     }
     std::sort(characters.begin(), characters.end());
     for (const auto& character : characters) {
-        for (const auto& style : Styles(character)) ChooseVoice(style / "voice.json");
+        for (const auto& style : nesora::styles::List(character)) ChooseVoice(style / "voice.json");
         const auto legacy = character / "voice.json";
         if (fs::is_regular_file(legacy, ec)) ChooseVoice(legacy);
     }
     if (!voices_.empty()) voice_->SetSelection(0);
     const auto yura = directory_ / "NesoraYura";
-    for (const auto& path : {yura / "voices" / "default" / "voice.json", yura / "voice.json"}) {
-        if (fs::is_regular_file(path, ec)) {
-            ChooseVoice(path);
-            break;
-        }
-    }
+    const auto styles = nesora::styles::List(yura);
+    if (!styles.empty()) ChooseVoice(styles.front() / "voice.json");
+    else if (fs::is_regular_file(yura / "voice.json", ec)) ChooseVoice(yura / "voice.json");
 }
 
 void Editor::ChooseVoice(const fs::path& path) {
@@ -652,7 +649,7 @@ void Editor::PickVoice() {
 
 void Editor::Examples(wxButton* button) {
     struct Example { wxString name, text; bool aques; };
-    const Example examples[] = {
+    std::vector<Example> examples = {
         {wxS("平叙文"), wxS("明日は雨。"), false},
         {wxS("疑問文"), wxS("明日は雨？"), false},
         {wxS("自然下降と休止"), wxS("朝の光が窓から差し込んで、部屋が明るくなりました。"), false},
@@ -661,6 +658,15 @@ void Editor::Examples(wxButton* button) {
         {wxS("長音・促音・撥音"), wxS("ガッコー、ホントー？"), true},
         {wxS("マイクロプロソディ"), wxS("カガカガ/タダタダ、キギキギ/タンタン。"), true},
     };
+    if (voice_->GetSelection() != wxNOT_FOUND) {
+        const auto data = nesora::styles::Metadata(voices_.at(voice_->GetSelection()));
+        if (data.contains("sampleText")) {
+            for (bool kana : {false, true}) {
+                const auto value = nesora::styles::Text(data.at("sampleText"), kana ? "aques" : "text");
+                if (!value.empty()) examples.push_back({kana ? wxS("声の試聴文（記法）") : wxS("声の試聴文"), Text(value), kana});
+            }
+        }
+    }
     wxMenu menu;
     int i = 0;
     for (const auto& example : examples) menu.Append(1000 + i++, example.name);

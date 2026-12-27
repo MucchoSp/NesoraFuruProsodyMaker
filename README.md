@@ -2,7 +2,7 @@
 
 [音諳零号機四型](https://github.com/MucchoSp/NesoraFuru)で使える韻律を設計するためのアプリケーションです。
 
-ルール方式の `prosody.json`（type が rule、version が 1）を編集できます。保存前の設定で本体を呼び出し、実際の音程曲線を見ながら試聴できます。HTS モデルは使いません。
+ルール方式の `prosody.json`（type が rule、formatVersion が 1。旧 version 1 も読込可）を編集できます。保存前の設定で本体を呼び出し、実際の音程曲線を見ながら試聴できます。HTS モデルは使いません。
 
 ## キャラクターと話し方
 
@@ -17,7 +17,7 @@
 3. 声を変えると韻律制作器のグラフも再解析されます。「声の音程補正」は連携時に自動でオンになり、手動で変更した場合はその選択を両方の試聴に使います。「保存時と比較」は現在の声で保存済みの韻律を、「調整前の声を試聴」は現在の韻律で調整前の声を再生します。
 4. 保存は各制作器で個別に行います。連携だけでは `voice.json` も `prosody.json` も書き換わりません。
 
-「制作器と連携」は起動時にオンです。同じ話し方のフォルダーを両方で開いているときだけ、Windows の共有メモリで下書きを交換します。同じ話し方を同じ制作器で複数開くと、先に連携した画面が優先されます。片方のチェックを外す、ウィンドウを閉じる、韻律制作器で別の声に切り替える、といった操作で単独試聴に戻ります。単独時は声制作器が従来の HTS、韻律制作器が選択した保存済みの声を使います。
+「制作器と連携」は起動時にオンです。同じ話し方のフォルダーを両方で開いているときだけ、Windows の共有メモリで下書きを交換します。同じ話し方を同じ制作器で複数開くと、先に連携した画面が優先されます。片方のチェックを外す、ウィンドウを閉じる、韻律制作器で別の声に切り替える、といった操作で単独試聴に戻ります。単独時も音諳独自の韻律で合成します。声制作器は話し方のフォルダーにある `prosody.json`（未作成なら初期値）と声の音程補正を使い、韻律制作器は選択した保存済みの声を使います。
 
 ## 使い方
 
@@ -50,30 +50,49 @@
 | 取り消し・やり直し | Ctrl+Z / Ctrl+Y |
 | 読み上げ・保存時の設定で読み上げ・停止 | F5 / Shift+F5 / Esc |
 
-新規作成では [初期値](data/defaults.json) を全項目保存します。部分指定の JSON は省略した値を初期値で表示し、変更したキーだけを追加します。「すべて初期値に戻す」は全項目を明示します。未知のキーや形式は読み込みを中止します。一発話ごとの解析結果を保存する JSON とは形式が異なります。
+「全パラメーターを展開して保存」で省略した値も含めて配布用に保存できます。新規作成では [初期値](data/defaults.json) を全項目保存します。部分指定の JSON は省略した値を初期値で表示し、変更したキーだけを追加します。「すべて初期値に戻す」は全項目を明示します。未知のキーや形式は読み込みを中止します。一発話ごとの解析結果を保存する JSON とは形式が異なります。
 
 ## 試聴の準備
 
-- 実行ファイルの隣に `nesora_set_rule_analyzer_from_file` 対応版の `NesoraFuruLib.dll` を配置します。そこになければ本体の `nesora` フォルダーを探します。
-- マネージャーの `location.txt`（形式 1）、環境変数 `NESORA_FURU_PATH` / `NESORA_FURU_ROOT`、実行ファイルの上位ディレクトリの順に本体を探します。`voices` の声が一覧に出ます。音諳ゆらがあれば初期選択します。同じ場所に `voice.json` がある韻律を開くとその声に切り替わります。
+- 声制作器と韻律制作器は `nesora/<本体の版>/NesoraFuruLib.dll` を共用します。制作器の隣に DLL を置く必要はありません。試聴時は 0-4.0.4.0 以降かつ声の最低対応版以上のものから推奨版を優先し、残りは新しい順に調べ、DLL の版と ABI（1）を確認します。`manifest.json` がある場合はその内容も確認します。
+- 標準配置（`applications/VoiceMaker` または `applications/ProsodyMaker`）では、同じインストール先の本体を優先します。開発ビルドでは環境変数 `NESORA_FURU_PATH`、`NESORA_FURU_ROOT`、マネージャーの `location.txt`、実行ファイルの上位フォルダーの順に探します。`voices` の声が一覧に出ます。音諳ゆらがあれば初期選択します。同じ場所に `voice.json` がある韻律を開くとその声に切り替わります。
 - 自動で見つからない場合は「試聴」メニューで Open JTalk の辞書（`sys.dic` があるフォルダー）と声の JSON を指定できます。この選択は起動中だけ有効です。
 - 試聴は本体と辞書が必要です。音程補正をオフにしたグラフは声を選ぶ前でも使えます。試聴文は UTF-8 で 1023 バイト以内、波形生成は 30 秒以内です。本体や辞書がなくても編集と保存ができます。
 
 ## ビルド
 
-CMake 3.20 以降、C++17、wxWidgets、nlohmann/json を使います。Windows では Visual Studio の x64 開発者用 PowerShell で実行します。隣の `NesoraFuru` のヘッダーと `lib/json/include`、隣の `NesoraFuruVoiceMaker/lib/wxWidgets` のソースを既定で使います。各リポジトリのサブモジュールも準備してください。本体の DLL は事前にビルドします。
+CMake 3.20 以降、C++17、wxWidgets、nlohmann/json を使います。Windows では Visual Studio の x64 開発者用 PowerShell で実行します。隣の `NesoraFuru` のヘッダーと `lib/json/include`、隣の `NesoraFuruVoiceMaker/lib/wxWidgets` のソースを既定で使います。各リポジトリのサブモジュールも準備してください。ビルドには本体ソースの `src/NesoraMakerEngine.h` が必要です。試聴用の本体は別途 `nesora` に配置します。
 
 ~~~powershell
-cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DNESORA_PREVIEW_LIBRARY="../NesoraFuru/out/build/rule-json/NesoraFuruLib.dll"
+cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build out/build --target NesoraFuruProsodyMaker RulesTests
 ctest --test-dir out/build --output-on-failure
 .\out\build\NesoraFuruProsodyMaker.exe
 ~~~
 
-配置が異なる場合は `NESORA_SOURCE`、`WX_SOURCE`、`JSON_INCLUDE` を指定してください。wxWidgets のソースがない場合はインストール済みの CMake パッケージを探します。`NESORA_PREVIEW_LIBRARY` は実行ファイルの隣にコピーする DLL のパスで、省略可能です。
+配置が異なる場合は `NESORA_SOURCE`、`WX_SOURCE`、`JSON_INCLUDE` を指定してください。wxWidgets のソースがない場合はインストール済みの CMake パッケージを探します。
 
 音諳ゆらと辞書のある環境では以下で試聴処理を検査できます。テスト中はスピーカーに音を出しません。
 
 ~~~powershell
 python tests/preview.py out/build/NesoraFuruProsodyMaker.exe D:\Nesora\NesoraFuru
 ~~~
+
+## 個別パッケージの生成
+
+Windows x64 の Release ビルドと 64 ビット版 Python 3.9 以降の標準ライブラリを使います。現在の本体リポジトリの `cmake/NesoraPackage.cmake` と `tools/nesora_package.py` を参照します。既定では隣の `../NesoraFuru` が必要です。別の場所を使う場合は `-DNESORA_SOURCE=<本体ソース>` を指定してください。
+
+x64 の Visual Studio 開発者用シェルから、リポジトリ直下で実行します。既存の Release ビルドを使う場合は `out/build/release` をそのビルド先に読み替えてください。
+
+~~~powershell
+cmake -S . -B out/build/release -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build out/build/release --config Release --target nesora-package
+~~~
+
+初期値を埋め込んだ EXE と利用条件を収録します。管理 JSON は `packages/prosody-maker.json` です。配布用には `WX_SOURCE` をサブモジュール込みの wxWidgets ソースに設定し、静的にリンクしてください。既定は `../NesoraFuruVoiceMaker/lib/wxWidgets` です。 配布版は CMakeLists.txt の `project(... VERSION ...)` から取得します。
+
+既定の出力先はこのリポジトリの `out/dist/` です。個別 ZIP と `.zip.sha256`、ZIP 内と同じ管理 JSON を `packages/` 以下に作成します。ZIP の中身は音諳ルートからの相対パスです。ファイル一覧、サイズ、SHA-256 を生成時に再検査します。キャラクター、開発用ファイル、全部入り用の bundle.json は含めません。
+
+- `-DNESORA_PACKAGE_ON_BUILD=ON` を Release 専用のビルド先で構成時に指定すると、ターゲットを省略した通常ビルドでも毎回生成します。初期値は OFF です。
+- 出力先は `-DNESORA_DIST_DIR=<出力先>`、Python は `-DNESORA_PYTHON=<python.exe のパス>` で設定できます。出力先には開発用の空きフォルダーを用い、使用中のインストール先は指定しないでください。
+- 再生成すると同じ版のローカル成果物を更新します。公開済みの ZIP を変更する場合は版を上げてください。GitHub Releases へのアップロードは行いません。

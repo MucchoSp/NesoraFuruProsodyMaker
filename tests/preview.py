@@ -2,6 +2,7 @@
 import argparse
 import json
 import math
+import os
 import subprocess
 import tempfile
 import wave
@@ -12,6 +13,7 @@ parser.add_argument("app", type=Path)
 parser.add_argument("root", type=Path)
 args = parser.parse_args()
 app, root = args.app.resolve(), args.root.resolve()
+os.environ["NESORA_FURU_PATH"] = str(root)
 
 
 voice = root / "voices/NesoraYura/voices/default/voice.json"
@@ -57,6 +59,13 @@ draft.update(matchVoiceF0=True, f0=310, intonationScale=0)
 linked = preview(text, {}, adjust=True, sound=True, draft=draft)
 assert all(math.isclose(x, 310) for x in linked["f0"] if x > 0)
 assert preview(text, {}, adjust=False, draft=draft)["f0"] == base["f0"]
+# Legacy formant keys must also work when the voice editor is not running.
+legacy = json.loads(original)
+for bank in legacy["formants"].values():
+    for point in bank:
+        if "intensity" in point:
+            point["intencity"] = point.pop("intensity")
+assert preview(text, {}, adjust=True, sound=True, draft=legacy) == adjusted
 assert voice.read_bytes() == original
 kana = preview("カ'ガ、アメ？", {"duration": {"phoneMs": {"k": 90}}}, kana=True, sound=True)
 assert kana["phones"][1]["end_frame"] - kana["phones"][1]["begin_frame"] == 18

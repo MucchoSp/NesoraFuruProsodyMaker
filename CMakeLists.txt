@@ -8,7 +8,6 @@ endif()
 
 set(NESORA_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../NesoraFuru" CACHE PATH "NesoraFuru source directory")
 set(WX_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../NesoraFuruVoiceMaker/lib/wxWidgets" CACHE PATH "wxWidgets source directory")
-set(NESORA_PREVIEW_LIBRARY "" CACHE FILEPATH "Optional rule-enabled NesoraFuruLib to bundle")
 if(EXISTS "${WX_SOURCE}/CMakeLists.txt")
     set(wxBUILD_SHARED OFF CACHE BOOL "")
     set(wxUSE_WEBVIEW OFF CACHE BOOL "")
@@ -23,7 +22,7 @@ else()
     find_package(wxWidgets CONFIG REQUIRED COMPONENTS core base)
 endif()
 
-if(NOT EXISTS "${NESORA_SOURCE}/src/NesoraCAPI.h")
+if(NOT EXISTS "${NESORA_SOURCE}/src/NesoraMakerEngine.h")
     message(FATAL_ERROR "Set NESORA_SOURCE to the NesoraFuru source directory.")
 endif()
 find_path(JSON_INCLUDE nlohmann/json.hpp HINTS "${NESORA_SOURCE}/lib/json/include" REQUIRED)
@@ -31,7 +30,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS data/defaults.jso
 file(READ data/defaults.json DEFAULT_RULES)
 configure_file(src/Defaults.h.in Defaults.h @ONLY)
 add_library(Rules STATIC src/Rules.cpp)
-target_include_directories(Rules PUBLIC src "${JSON_INCLUDE}" PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_include_directories(Rules PUBLIC src "${JSON_INCLUDE}" PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${NESORA_SOURCE}/src")
 
 add_executable(NesoraFuruProsodyMaker WIN32 src/App.cpp src/Editor.cpp src/Graph.cpp src/Preview.cpp)
 # The entry point allocates the frame. Keep both objects in sync even if
@@ -45,15 +44,15 @@ target_link_libraries(NesoraFuruProsodyMaker PRIVATE Rules wx::core wx::base)
 if(WIN32 AND EXISTS "${WX_SOURCE}/include/wx/msw/wx.rc")
     target_sources(NesoraFuruProsodyMaker PRIVATE "${WX_SOURCE}/include/wx/msw/wx.rc")
 endif()
-if(NESORA_PREVIEW_LIBRARY)
-    add_custom_command(TARGET NesoraFuruProsodyMaker POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${NESORA_PREVIEW_LIBRARY}"
-                "$<TARGET_FILE_DIR:NesoraFuruProsodyMaker>" VERBATIM)
-endif()
 
 include(CTest)
 if(BUILD_TESTING)
     add_executable(RulesTests tests/RulesTests.cpp)
     target_link_libraries(RulesTests PRIVATE Rules)
     add_test(NAME Rules COMMAND RulesTests)
+endif()
+
+if(WIN32)
+    include("${NESORA_SOURCE}/cmake/NesoraPackage.cmake")
+    nesora_packages(prosody-maker NesoraFuruProsodyMaker "${WX_SOURCE}")
 endif()

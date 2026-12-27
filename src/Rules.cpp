@@ -1,3 +1,4 @@
+#include <NesoraVoiceFormat.h>
 #include "Rules.h"
 #include "Defaults.h"
 #include <algorithm>
@@ -111,8 +112,8 @@ void CheckObject(const Json& obj, const Json& model, const std::string& parent) 
         const auto& expected = model.at(key);
         if (expected.is_object()) {
             CheckObject(item, expected, path);
-        } else if (path == "/type" || path == "/version") {
-            if (item != expected || (path == "/version" && !item.is_number_integer()))
+        } else if (path == "/type" || path == "/formatVersion") {
+            if (item != expected || (path == "/formatVersion" && !item.is_number_integer()))
                 throw std::invalid_argument(path + " は " + expected.dump() + " のみ対応しています。");
         } else {
             if (!item.is_number()) throw std::invalid_argument(path + " は数値で指定してください。");
@@ -134,11 +135,13 @@ std::string ReadFile(const fs::path& path) {
 
 Json ReadRules(const fs::path& path) {
     auto data = Json::parse(ReadFile(path));
+    nesora::NormalizeProsody(data);
     Validate(data);
     return data;
 }
 
 void Document::Load(Json settings) {
+    nesora::NormalizeProsody(settings);
     Validate(settings);
     saved_ = current_ = std::move(settings);
     past_.clear();
@@ -168,6 +171,12 @@ void Document::Change(const Field& field, double value, bool merge) {
     auto next = current_;
     next[Json::json_pointer(field.key)] = value;
     Push(std::move(next), merge ? field.key : std::string{});
+}
+
+void Document::Expand() {
+    auto full = Defaults();
+    full.merge_patch(current_);
+    Push(std::move(full), {});
 }
 
 void Document::ResetAll() { Push(Defaults(), {}); }

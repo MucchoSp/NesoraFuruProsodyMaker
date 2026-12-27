@@ -47,6 +47,7 @@ public:
     void MarkSaved();
     void Change(const Field& field, double value, bool merge);
     void ResetAll();
+    void Expand();
     void Undo();
     void Redo();
 };

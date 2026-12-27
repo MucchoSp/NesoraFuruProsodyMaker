@@ -14,7 +14,12 @@ int main() {
         const auto base = Sections()[0].fields[0];
         Expect(base.Default() == 200, "Wrong defaults");
         auto small = Json::parse(R"({"pitch":{"baseHz":220},"duration":{"phoneMs":{"k":80}}})");
+        doc.Load(Json::parse(R"({"version":1,"pitch":{"baseHz":230}})"));
+        Expect(doc.Current().at("formatVersion") == 1 && !doc.Current().contains("version"), "legacy version");
+        doc.Expand();
+        Expect(doc.Current().contains("duration") && base.Read(doc.Current()) == 230, "expand");
         doc.Load(small);
+        small = doc.Current();
         doc.Change(base, 222, true);
         doc.Change(base, 238, true);
         doc.FinishEdit();
@@ -25,12 +30,12 @@ int main() {
         doc.Change(PhoneFields("N").at(1), -1.2, false);
         Expect(doc.Dirty() && doc.Current()["microprosody"]["localSt"]["N"] == -1.2, "Local override");
         doc.Undo();
-        Expect(!doc.Dirty() && doc.Current().size() == 2 && base.Read(doc.Current()) == 238, "Undo to saved");
+        Expect(!doc.Dirty() && doc.Current().size() == 4 && base.Read(doc.Current()) == 238, "Undo to saved");
         doc.ResetAll();
         Expect(doc.Current() == Defaults() && !doc.CanRedo(), "Reset");
         doc.Undo();
         Expect(!doc.Dirty(), "Undo reset");
-        for (const auto* text : {"null", "[]", R"({"type":"hts"})", R"({"version":2})",
+        for (const auto* text : {"null", "[]", R"({"type":"hts"})", R"({"version":2})", R"({"formatVersion":2})", R"({"version":1,"formatVersion":2})",
              R"({"duration":{"phoneMs":{"K":80}}})", R"({"pitch":{"baseHz":"200"}})",
              R"({"pitch":{"lowSt":-25}})", R"({"duration":{"compensation":1.2}})",
              R"({"microprosody":{"onsetSt":{"i":0}}})", R"({"pitch":{"baseHz":false}})"}) {
