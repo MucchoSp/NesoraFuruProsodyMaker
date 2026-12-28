@@ -1,16 +1,19 @@
 #include "Graph.h"
+#include <NesoraTheme.h>
 #include <wx/dcbuffer.h>
 #include <wx/graphics.h>
 #include <algorithm>
 #include <cmath>
 #include <memory>
 
+namespace ui = nesora::theme;
 namespace {
-const wxColour blue("#2364D2"), ink("#203650"), gray("#62748C"), line("#DBE4EF");
 wxString Seconds(double time) { return wxString::Format("%.2f s", time); }
 }
 
 Graph::Graph(wxWindow* parent) : wxPanel(parent) {
+    SetFont(ui::Font(ui::Type::Note));
+    ui::Paint(this, ui::Surface::Content);
     SetBackgroundStyle(wxBG_STYLE_PAINT);
     SetMinSize(FromDIP(wxSize(420, 165)));
     SetName(wxS("基本周波数とモーラ・音素の時間軸"));
@@ -84,18 +87,22 @@ const Graph::Segment* Graph::Hit(int x) const {
 
 void Graph::Paint(wxPaintEvent&) {
     wxAutoBufferedPaintDC dc(this);
-    dc.SetBackground(*wxWHITE_BRUSH);
-    dc.Clear();
+    const ui::Plot plot;
+    const auto& gray = plot.muted;
+    const auto& line = plot.grid;
+    const auto& text = plot.text;
+    const bool system = plot.system;
+    plot.Prepare(dc);
     const auto size = GetClientSize();
     if (hz_.empty() || size.x <= FromDIP(90)) {
-        dc.SetTextForeground(gray);
         dc.DrawLabel(message_, GetClientRect(), wxALIGN_CENTER);
         return;
     }
     std::unique_ptr<wxGraphicsContext> g(wxGraphicsContext::Create(dc));
     if (!g) return;
     const double left = X(0), right = X(hz_.size());
-    const double row = FromDIP(23), bottom = size.y - 2 * row - FromDIP(27), top = FromDIP(14);
+    const double row = FromDIP(24), bottom = size.y - 3 * row - FromDIP(ui::tight);
+    const double top = FromDIP(ui::inset), plotEnd = bottom - FromDIP(ui::gap);
     auto fill = [&](wxColour colour, double x, double y, double w, double h) {
         g->SetPen(*wxTRANSPARENT_PEN);
         g->SetBrush(wxBrush(colour));
@@ -106,7 +113,7 @@ void Graph::Paint(wxPaintEvent&) {
         g->StrokeLine(x, y, endX, endY);
     };
     auto label = [&](const wxString& str, wxColour colour, double x, double y, double space) {
-        g->SetFont(GetFont(), colour);
+        g->SetFont(GetFont(), system ? text : colour);
         double w, h;
         g->GetTextExtent(str, &w, &h);
         if (w <= space) g->DrawText(str, x - w / 2, y - h / 2);
@@ -122,10 +129,10 @@ void Graph::Paint(wxPaintEvent&) {
     const double step = std::pow(10., std::floor(std::log10(high - low + 2 * margin)) - 1);
     low = std::max(0., std::floor((low - margin) / step) * step);
     high = std::ceil((high + margin) / step) * step;
-    auto y = [&](double value) { return bottom - (value - low) / (high - low) * (bottom - top); };
+    auto y = [&](double value) { return plotEnd - (value - low) / (high - low) * (plotEnd - top); };
     for (const auto& p : phones_) {
-        if (p.text == "sil" || p.text == "pau")
-            fill(wxColour("#F4F7FA"), X(p.begin), top, X(p.end) - X(p.begin), bottom - top + row);
+        if (!system && (p.text == "sil" || p.text == "pau"))
+            fill(wxColour("#F3F6FA"), X(p.begin), top, X(p.end) - X(p.begin), bottom - top + row);
     }
     for (int i = 0; i <= 3; ++i) {
         const double v = low + (high - low) * i / 3.;
@@ -136,10 +143,10 @@ void Graph::Paint(wxPaintEvent&) {
     label(wxS("音素"), gray, left / 2, bottom + 1.5 * row, left);
     for (const auto& m : moras_) {
         const double x = X(m.begin), w = X(m.end) - x;
-        rule(wxColour("#E6ECF3"), x, top, x, bottom);
-        fill(wxColour(m.accent ? "#FFE8D1" : "#E8F1FF"), x, bottom, std::max(0., w - 1), row);
-        if (m.accent) fill(wxColour("#E67929"), x, bottom, w, FromDIP(2));
-        label(wxString::FromUTF8(m.text), m.accent ? wxColour("#9C4C11") : ink,
+        rule(system ? line : wxColour("#E6ECF3"), x, top, x, bottom);
+        if (!system) fill(wxColour(m.accent ? "#FFE8D1" : "#E3EDFC"), x, bottom, std::max(0., w - 1), row);
+        if (m.accent) fill(plot.selected, x, bottom, w, FromDIP(2));
+        label(wxString::FromUTF8(m.text), m.accent ? plot.selected : text,
               x + w / 2, bottom + row / 2, w - 2);
     }
     for (auto& p : phones_) {
@@ -169,19 +176,19 @@ void Graph::Paint(wxPaintEvent&) {
         g->StrokePath(curve);
     };
     if (!reference_.empty())
-        drawCurve(reference_, wxPen(wxColour("#8899B2"), FromDIP(2), wxPENSTYLE_SHORT_DASH));
-    drawCurve(hz_, wxPen(blue, FromDIP(3)));
+        drawCurve(reference_, plot.Curve(this, true));
+    drawCurve(hz_, plot.Curve(this));
     if (playTime_ >= 0 && playTime_ < duration) {
         const auto cursor = X(playTime_ / interval_);
-        fill(wxColour("#079477"), cursor, top, FromDIP(2), axis - top);
+        fill(system ? text : wxColour("#079477"), cursor, top, FromDIP(2), axis - top);
     }
     if (Hit(hover_)) {
-        rule(ink, hover_, top, hover_, axis);
+        rule(text, hover_, top, hover_, axis);
         auto v = hz_[FrameAt(hover_)];
         if (v > 0) {
             const auto r = FromDIP(4);
-            g->SetBrush(wxBrush(blue));
-            g->SetPen(wxPen(*wxWHITE, FromDIP(2)));
+            g->SetBrush(wxBrush(plot.current));
+            g->SetPen(wxPen(plot.background, FromDIP(2)));
             g->DrawEllipse(hover_ - r, y(v) - r, 2 * r, 2 * r);
         }
     }

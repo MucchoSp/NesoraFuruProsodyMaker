@@ -40,13 +40,13 @@ Json Render(const fs::path& file) {
         throw std::runtime_error("試聴文を 1 ～ 1023 バイトで入力してください。");
     const auto dict = fs::u8path(request.at("dictionary").get<std::string>());
     if (!dict.is_absolute() || !File(dict / "sys.dic"))
-        throw std::runtime_error("「試聴」メニューから Open JTalk の辞書フォルダーを選択してください。");
+        throw std::runtime_error("Open JTalk の辞書が見つかりません。「設定」から「Open JTalk の辞書を選ぶ」を開き、sys.dic のあるフォルダーを選んでください。");
     wxDynamicLibrary dll;
     const auto voice = fs::u8path(request.value("voice", ""));
     const bool linked = request.contains("voiceDraft");
     const auto data = linked ? Json::parse(request.at("voiceDraft").get<std::string>())
                              : File(voice) ? Json::parse(ReadFile(voice)) : Json::object();
-    nesora::maker::LoadEngine(dll, Installation(), data);
+    const auto engineVersion = nesora::maker::LoadEngine(dll, Installation(), data);
 
 #define NESORA(name) Api<decltype(&nesora_##name)>(dll, "nesora_" #name)
     const auto lastError = NESORA(get_last_error);
@@ -73,7 +73,7 @@ Json Render(const fs::path& file) {
     check(analyze(h, text.c_str(), p));
     if (NESORA(prosody_get_frame_count)(p) == 0) throw std::runtime_error("読み上げる音がありません。");
     if (adjust || sound) {
-        if (!linked && !File(voice)) throw std::runtime_error("「声を選ぶ」から voice.json を選択してください。");
+        if (!linked && !File(voice)) throw std::runtime_error("試聴する声が見つかりません。「声を選ぶ」から voice.json を選択してください。");
         if (!data.contains("consonants") || !data.contains("formants"))
             throw std::runtime_error("選んだファイルは音諳ふるの声ではありません。");
         check(NESORA(load_voice_json)(h, data.dump().c_str()));
@@ -85,6 +85,7 @@ Json Render(const fs::path& file) {
     std::vector<char> bytes(size);
     check(exportJson(p, bytes.data(), size, &size));
     auto result = Json::parse(bytes.data());
+    result["engineVersion"] = engineVersion;
     if (sound) {
         if (result.at("f0").size() > 6000)
             throw std::runtime_error("試聴は 30 秒までです。文章や音素長を短くしてください。");

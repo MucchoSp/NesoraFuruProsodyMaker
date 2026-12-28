@@ -1,7 +1,11 @@
-#include <NesoraStyle.h>
+#include <NesoraAbout.h>
+#include <NesoraFeedback.h>
+#include <NesoraDialogs.h>
+#include <wx/iconbndl.h>
+#include <NesoraMakerUi.h>
+#include <NesoraTheme.h>
 #include "Editor.h"
 #include "Graph.h"
-#include <wx/dcbuffer.h>
 #include <wx/choicdlg.h>
 #include <wx/display.h>
 #include <wx/filename.h>
@@ -10,25 +14,19 @@
 #include <algorithm>
 #include <cmath>
 
+namespace feedback = nesora::feedback;
+namespace ui = nesora::theme;
 namespace {
-const wxColour ink("#1C314B"), muted("#5A6F89"), accent("#155EC2"), paper("#F1F5FA");
-enum { Folder = wxID_HIGHEST+1, Reset, ExpandRules, JsonView, Voice, Dictionary, Play, Compare, StopSound };
-const wxString title = wxS("音諳ふる　韻律制作器");
+enum { Folder = wxID_HIGHEST+1, Reset, ExpandRules, JsonView, Voice, Dictionary };
+const wxString title = wxString::FromUTF8(nesora::app::name);
 
 wxString StyleLabel(const fs::path& folder) {
     return Text(nesora::styles::Label(nesora::styles::Metadata(folder / "voice.json"), folder));
 }
 
 wxString FolderLabel(const fs::path& folder, bool nested) {
-    const auto character = folder.parent_path().parent_path();
     if (!nested) return Name(folder.filename());
-    auto name = Name(character.filename());
-    try {
-        const auto profile = Json::parse(ReadFile(character / "profile.json"));
-        const auto label = profile.value("name", std::string{});
-        if (!label.empty()) name = Text(label);
-    } catch (const std::exception&) {}
-    return name + "  /  " + StyleLabel(folder);
+    return nesora::makerui::CharacterName(folder) + " / " + StyleLabel(folder);
 }
 
 bool IsStyle(const fs::path& dir) {
@@ -36,20 +34,23 @@ bool IsStyle(const fs::path& dir) {
     return container.filename() == "voices" && container.parent_path().parent_path().filename() == "voices";
 }
 
+wxString DocumentLabel(const fs::path& path) {
+    const auto folder = path.parent_path();
+    const auto character = nesora::makerui::CharacterName(folder);
+    if (character.empty()) return Name(folder.filename()) + " / " + Name(path.filename());
+    auto label = character + " / " + StyleLabel(folder);
+    if (path.filename() != "prosody.json") label += " / " + Name(path.filename());
+    return label;
+}
+
 wxString Number(double n) {
     return wxString::FromDouble(n, -1);
 }
 
-wxStaticText* Label(wxWindow* parent, const wxString& value, bool bold = false) {
-    auto* label = new wxStaticText(parent, wxID_ANY, value, wxDefaultPosition, wxDefaultSize,
-                                    wxST_NO_AUTORESIZE | wxST_ELLIPSIZE_END);
-    if (bold) label->SetFont(parent->GetFont().Bold());
-    label->SetForegroundColour(bold ? ink : muted);
-    return label;
-}
-
-wxButton* Button(wxWindow* parent, const wxString& text, std::function<void()> action, int width = 78) {
-    auto* b = new wxButton(parent, wxID_ANY, text, wxDefaultPosition, parent->FromDIP(wxSize(width, 30)));
+wxButton* Button(wxWindow* parent, const wxString& text, std::function<void()> action, int width = 0) {
+    auto* b = new wxButton(parent, wxID_ANY, text, wxDefaultPosition, wxDefaultSize, width ? wxBU_EXACTFIT : 0);
+    ui::SizeButton(b);
+    if (width) b->SetMinSize(wxSize(std::max(parent->FromDIP(width), b->GetBestSize().x), b->GetMinSize().y));
     b->Bind(wxEVT_BUTTON, [action](wxCommandEvent&) { action(); });
     return b;
 }
@@ -59,30 +60,30 @@ class Knob final : public wxPanel {
 public:
     Knob(wxWindow* parent, Document& doc, const Field& field, std::function<void()> changed)
         : wxPanel(parent), doc_(doc), changed_(std::move(changed)) {
-        SetBackgroundColour(*wxWHITE);
+        ui::Page(this);
+        const int gap = FromDIP(ui::gap);
         auto* layout = new wxBoxSizer(wxVERTICAL);
         auto* head = new wxBoxSizer(wxHORIZONTAL);
-        label_ = Label(this, {}, true);
-        head->Add(label_, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
+        label_ = ui::Label(this, {}, ui::Type::Section, wxST_ELLIPSIZE_END);
+        head->Add(label_, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, gap);
+        value_ = new wxTextCtrl(this, wxID_ANY, {}, wxDefaultPosition, FromDIP(wxSize(76, -1)),
+                                wxTE_RIGHT | wxTE_PROCESS_ENTER);
+        ui::Paint(value_, ui::Surface::Content);
+        head->Add(value_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, gap);
+        unit_ = ui::Label(this, {}, ui::Type::Note, wxST_ELLIPSIZE_END);
+        unit_->SetMinSize(wxSize(FromDIP(52), unit_->GetCharHeight()));
+        head->Add(unit_, 0, wxALIGN_CENTER_VERTICAL);
         reset_ = Button(this, wxS("初期値"), [this] {
             doc_.Change(field_, field_.Default(), false);
             UpdateValue();
             changed_();
         }, 60);
-        head->Add(reset_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
-        value_ = new wxTextCtrl(this, wxID_ANY, {}, wxDefaultPosition, FromDIP(wxSize(76, 27)),
-                                wxTE_RIGHT | wxTE_PROCESS_ENTER);
-        head->Add(value_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
-        unit_ = Label(this, {});
-        unit_->SetMinSize(FromDIP(wxSize(52, -1)));
-        head->Add(unit_, 0, wxALIGN_CENTER_VERTICAL);
+        head->Add(reset_, 0, wxALIGN_CENTER_VERTICAL);
         layout->Add(head, 0, wxEXPAND);
         slider_ = new wxSlider(this, wxID_ANY, 0, 0, 100);
-        layout->Add(slider_, 0, wxEXPAND | wxTOP, FromDIP(2));
-        help_ = Label(this, {});
-        help_->SetMinSize(FromDIP(wxSize(10, 19)));
+        layout->Add(slider_, 0, wxEXPAND | wxTOP, FromDIP(ui::tight));
+        help_ = ui::Label(this, {}, ui::Type::Note, wxST_ELLIPSIZE_END);
         layout->Add(help_, 0, wxEXPAND);
-        SetMinSize(FromDIP(wxSize(320, 78)));
         SetSizer(layout);
         slider_->Bind(wxEVT_SLIDER, [this](wxCommandEvent&) {
             auto v = field_.sliderMin + slider_->GetValue() * field_.step;
@@ -96,9 +97,8 @@ public:
         value_->Bind(wxEVT_TEXT, [this](wxCommandEvent&) {
             double v;
             if (!value_->GetValue().ToDouble(&v) || !std::isfinite(v) || v < field_.min || v > field_.max) {
-                value_->SetBackgroundColour(wxColour("#FFE1DA"));
+                ui::Validate(value_, false);
                 help_->SetLabel(wxS("入力範囲　") + Number(field_.min) + wxS(" ～ ") + Number(field_.max));
-                value_->Refresh();
                 return;
             }
             doc_.Change(field_, v, true);
@@ -125,6 +125,7 @@ public:
         unit_->SetLabel(Text(field.unit));
         value_->SetName(Text(field.label));
         slider_->SetName(Text(field.label));
+        reset_->SetName(Text(field.label) + wxS("を初期値に戻す"));
         reset_->SetToolTip(wxS("初期値に戻す　") + Number(field.Default()) + " " + Text(field.unit));
         const auto tip = Text(field.key) + "\n" + Text(field.help) + "\n"
             + wxS("数値の範囲　") + Number(field.min) + wxS(" ～ ") + Number(field.max);
@@ -136,11 +137,9 @@ public:
     void UpdateValue(bool updateText = true) {
         auto v = field_.Read(doc_.Current());
         if (updateText) value_->ChangeValue(Number(v));
-        value_->SetBackgroundColour(*wxWHITE);
-        value_->Refresh();
+        ui::Validate(value_, true);
         help_->SetLabel(Text(field_.help));
-        label_->SetForegroundColour(v == field_.Default() ? ink : accent);
-        label_->Refresh();
+        ui::ShowState(label_, v == field_.Default() ? ui::State::Normal : ui::State::Active);
         reset_->Enable(v != field_.Default());
         slider_->SetValue(int(std::lround((std::clamp(v, field_.sliderMin, field_.sliderMax)
                                           - field_.sliderMin) / field_.step)));
@@ -157,30 +156,35 @@ private:
 };
 
 void Editor::BuildControls(wxWindow* parent, wxSizer* layout) {
+    const int gap = FromDIP(ui::gap), tight = FromDIP(ui::tight), inset = FromDIP(ui::inset);
     tabs_ = new wxNotebook(parent, wxID_ANY);
+    tabs_->SetFont(ui::Font(ui::Type::Body));
     auto changed = [this] { Edited(); };
     for (const auto& section : Sections()) {
         auto* page = new wxPanel(tabs_);
-        page->SetBackgroundColour(*wxWHITE);
+        ui::Page(page);
         auto* outer = new wxBoxSizer(wxVERTICAL);
-        auto* grid = new wxGridSizer(2, FromDIP(9), FromDIP(36));
+        auto* grid = new wxGridSizer(2, inset, FromDIP(2 * ui::margin));
         for (const auto& field : section.fields) {
             auto* knob = new Knob(page, doc_, field, changed);
             grid->Add(knob, 1, wxEXPAND);
             knobs_.push_back(knob);
         }
-        outer->Add(grid, 0, wxEXPAND | wxALL, FromDIP(15));
+        outer->Add(grid, 0, wxEXPAND | wxALL, inset);
         page->SetSizer(outer);
         tabs_->AddPage(page, Text(section.title));
     }
 
     phonePage_ = new wxPanel(tabs_);
-    phonePage_->SetBackgroundColour(*wxWHITE);
+    ui::Page(phonePage_);
     auto* row = new wxBoxSizer(wxHORIZONTAL);
     auto* left = new wxBoxSizer(wxVERTICAL);
-    left->Add(Label(phonePage_, wxS("音素を選択　　大文字の母音は無声化"), true), 0, wxEXPAND | wxBOTTOM, FromDIP(8));
-    auto* vowels = new wxGridSizer(6, FromDIP(4), FromDIP(4));
-    auto* consonants = new wxGridSizer(8, FromDIP(4), FromDIP(4));
+    auto* heading = new wxBoxSizer(wxHORIZONTAL);
+    heading->Add(ui::Label(phonePage_, wxS("音素を選択"), ui::Type::Section), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, inset);
+    heading->Add(ui::Label(phonePage_, wxS("大文字の母音は無声化"), ui::Type::Note), 0, wxALIGN_CENTER_VERTICAL);
+    left->Add(heading, 0, wxBOTTOM, gap);
+    auto* vowels = new wxGridSizer(6, tight, tight);
+    auto* consonants = new wxGridSizer(8, tight, tight);
     const auto& onset = Defaults().at("microprosody").at("onsetSt");
     auto buttons = Phones();
     // Keep the five vowels, N and the corresponding unvoiced row together.
@@ -195,23 +199,23 @@ void Editor::BuildControls(wxWindow* parent, wxSizer* layout) {
         (onset.contains(phone) ? consonants : vowels)->Add(b, 0, wxEXPAND);
         phoneButtons_.push_back(b);
     }
-    left->Add(vowels, 0, wxEXPAND | wxBOTTOM, FromDIP(9));
+    left->Add(vowels, 0, wxEXPAND | wxBOTTOM, gap);
     left->Add(consonants, 0, wxEXPAND);
-    row->Add(left, 1, wxEXPAND | wxALL, FromDIP(15));
+    row->Add(left, 1, wxEXPAND | wxALL, inset);
     auto* right = new wxBoxSizer(wxVERTICAL);
-    phoneHeading_ = Label(phonePage_, {}, true);
-    right->Add(phoneHeading_, 0, wxEXPAND | wxBOTTOM, FromDIP(14));
+    phoneHeading_ = ui::Label(phonePage_, {}, ui::Type::Section, wxST_ELLIPSIZE_END);
+    right->Add(phoneHeading_, 0, wxEXPAND | wxBOTTOM, gap);
     const auto initial = PhoneFields("k");
     length_ = new Knob(phonePage_, doc_, initial.front(), changed);
     effect_ = new Knob(phonePage_, doc_, initial.back(), changed);
     knobs_.push_back(length_);
     knobs_.push_back(effect_);
-    right->Add(length_, 0, wxEXPAND | wxBOTTOM, FromDIP(14));
+    right->Add(length_, 0, wxEXPAND | wxBOTTOM, inset);
     right->Add(effect_, 0, wxEXPAND);
-    row->Add(right, 1, wxEXPAND | wxALL, FromDIP(15));
+    row->Add(right, 1, wxEXPAND | wxALL, inset);
     phonePage_->SetSizer(row);
     tabs_->AddPage(phonePage_, wxS("音素別"));
-    layout->Add(tabs_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(14));
+    layout->Add(tabs_, 0, wxEXPAND);
     SelectPhone("k");
     tabs_->ChangeSelection(0);
 }
@@ -223,15 +227,18 @@ void Editor::SelectPhone(const std::string& phone) {
     }
     if (std::find(Phones().begin(), Phones().end(), phone) == Phones().end()) return;
     doc_.FinishEdit();
+    selectedPhone_ = phone;
     auto fields = PhoneFields(phone);
     length_->SetField(fields.front());
     if (fields.size() > 1) effect_->SetField(fields.back());
     effect_->Show(fields.size() > 1);
-    phoneHeading_->SetLabel(wxS("音素　/ ") + Text(phone) + " /");
+    phoneHeading_->SetLabelText(wxS("選択中の音素　/") + Text(phone) + "/");
+    const bool system = ui::UseSystemColours();
     for (auto* b : phoneButtons_) {
         const bool selected = b->GetLabel() == Text(phone);
-        b->SetBackgroundColour(selected ? wxColour("#D6E8FF") : wxNullColour);
-        b->SetForegroundColour(selected ? accent : ink);
+        b->SetBackgroundColour(selected && !system ? wxColour("#E3EDFC") : wxNullColour);
+        b->SetForegroundColour(selected && !system ? ui::StateColour(ui::State::Active) : wxNullColour);
+        b->SetFont(ui::Font(selected ? ui::Type::Section : ui::Type::Body));
         b->Refresh();
     }
     tabs_->SetSelection(tabs_->GetPageCount() - 1);
@@ -242,140 +249,151 @@ void Editor::SelectPhone(const std::string& phone) {
 }
 
 Editor::Editor(const fs::path& initial) : wxFrame(nullptr, wxID_ANY, title), linkTimer_(this), timer_(this), playing_(this) {
-    BuildMenus();
-    auto* parent = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxVSCROLL | wxTAB_TRAVERSAL);
-    parent->SetBackgroundColour(paper);
+#ifdef __WXMSW__
+    SetIcons(wxIconBundle(wxS("NESORA_APP_ICON"), nullptr));
+#endif
+    auto* parent = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxHSCROLL | wxVSCROLL | wxTAB_TRAVERSAL);
+    ui::Page(parent);
+    const int gap = FromDIP(ui::gap), inset = FromDIP(ui::inset);
     auto* layout = new wxBoxSizer(wxVERTICAL);
-    auto* header = new wxBoxSizer(wxHORIZONTAL);
-    title_ = Label(parent, wxS("新しい韻律"), true);
-    title_->SetFont(GetFont().Larger().Larger().Bold());
-    title_->SetMinSize(FromDIP(wxSize(180, 29)));
-    header->Add(title_, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
-    auto tool = [&](const wxString& name, auto action, int w = 82) {
-        auto* b = Button(parent, name, action, w);
-        header->Add(b, 0, wxLEFT | wxALIGN_CENTER_VERTICAL, FromDIP(6));
+    auto* header = ui::DocumentHeader(parent, title_, modified_, ui::App::Prosody, wxS("新しい韻律"));
+    auto tool = [&](const wxString& name, int id) {
+        auto* b = Button(parent, name, [this, id] { ProcessCommand(id); });
+        header->Add(b, 0, wxALIGN_CENTER_VERTICAL);
         return b;
     };
-    undo_ = tool(wxS("元に戻す"), [this] { History(false); });
-    redo_ = tool(wxS("やり直す"), [this] { History(true); });
-    header->AddSpacer(FromDIP(10));
-    tool(wxS("開く…"), [this] { PickFile(false); });
-    tool(wxS("保存"), [this] { Save(false); });
-    tool(wxS("JSON 表示"), [this] { ShowJson(); }, 98);
-    layout->Add(header, 0, wxEXPAND | wxALL, FromDIP(14));
+    undo_ = tool(wxS("元に戻す"), wxID_UNDO);
+    header->AddSpacer(gap);
+    redo_ = tool(wxS("やり直す"), wxID_REDO);
+    header->AddSpacer(FromDIP(ui::margin));
+    tool(wxS("開く…"), wxID_OPEN);
+    header->AddSpacer(gap);
+    tool(wxS("保存"), wxID_SAVE);
+    header->AddSpacer(gap);
+    tool(wxS("JSON 表示"), JsonView);
+    layout->Add(header, 0, wxEXPAND | wxBOTTOM, inset);
+
+    preview_ = new nesora::makerui::PreviewControls(parent);
+    preview_->listen = [this](bool saved) { Start(true, saved); };
+    preview_->cancel = [this] { Stop(); };
+    preview_->changed = [this] { ContextChanged(); };
+    preview_->samples = [this]() -> nesora::makerui::Samples {
+        UpdateLink();
+        if (!link_.Peer().empty())
+            return nesora::makerui::VoiceSamples(Json::parse(link_.Peer(), nullptr, false));
+        const auto index = voice_->GetSelection();
+        if (index == wxNOT_FOUND) return {};
+        return nesora::makerui::VoiceSamples(nesora::styles::Metadata(voices_.at(index)));
+    };
+
+    // Only the prosody editor can audition another voice.
+    voice_ = new wxChoice(preview_, wxID_ANY, wxDefaultPosition, FromDIP(wxSize(210, -1)));
+    voice_->SetName(wxS("試聴する声"));
+    preview_->actions->Add(voice_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, gap);
+    preview_->actions->Add(Button(preview_, wxS("声を選ぶ…"), [this] { PickVoice(); }),
+                           0, wxALIGN_CENTER_VERTICAL | wxRIGHT, gap);
+    adjust_ = new wxCheckBox(preview_, wxID_ANY, wxS("声の音程補正"));
+    adjust_->SetToolTip(wxS("voice.json の matchVoiceF0 と intonationScale をグラフと試聴に適用します。"));
+    preview_->actions->Add(adjust_, 0, wxALIGN_CENTER_VERTICAL);
+    layout->Add(preview_, 0, wxEXPAND | wxBOTTOM, inset);
 
     auto* preview = new wxPanel(parent);
-    preview->SetBackgroundColour(*wxWHITE);
+    ui::Paint(preview, ui::Surface::Content);
     auto* box = new wxBoxSizer(wxVERTICAL);
-    auto* top = new wxBoxSizer(wxHORIZONTAL);
-    auto gap = FromDIP(8);
-    auto add = [&](wxWindow* w, int stretch = 0) { top->Add(w, stretch, wxALIGN_CENTER_VERTICAL | wxRIGHT, gap); };
-    add(Label(preview, wxS("試聴"), true));
-    voice_ = new wxChoice(preview, wxID_ANY, wxDefaultPosition, FromDIP(wxSize(226, -1)));
-    voice_->SetName(wxS("試聴する声"));
-    add(voice_);
-    add(Button(preview, wxS("声を選ぶ…"), [this] { PickVoice(); }, 94));
-    adjust_ = new wxCheckBox(preview, wxID_ANY, wxS("声の音程補正"));
-    adjust_->SetToolTip(wxS("voice.json の matchVoiceF0 と intonationScale をグラフと試聴に適用します。"));
-    add(adjust_);
-    top->AddStretchSpacer();
-    compare_ = Button(preview, wxS("保存時と比較"), [this] { Start(true, true); }, 116);
-    compare_->SetToolTip(wxS("最後に保存した設定で同じ文を再生します。新規作成時は初期値です。"));
-    add(compare_);
-    play_ = Button(preview, wxS("▶  読み上げ"), [this] { Start(true); }, 118);
-    play_->SetBackgroundColour(wxColour("#155EC2"));
-    play_->SetForegroundColour(*wxWHITE);
-    play_->SetFont(GetFont().Bold());
-    add(play_);
-    stop_ = Button(preview, wxS("停止"), [this] { Stop(); }, 62);
-    stop_->Disable();
-    top->Add(stop_, 0, wxALIGN_CENTER_VERTICAL);
-    box->Add(top, 0, wxEXPAND | wxALL, FromDIP(12));
-    auto* row = new wxBoxSizer(wxHORIZONTAL);
-    mode_ = new wxChoice(preview, wxID_ANY);
-    mode_->Append(wxS("通常文"));
-    mode_->Append(wxS("AquesTalk 記法"));
-    mode_->SetSelection(0);
-    mode_->SetName(wxS("入力形式"));
-    row->Add(mode_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, gap);
-    input_ = new wxTextCtrl(preview, wxID_ANY, wxS("今日は晴れです、明日も晴れますか？"),
-                            wxDefaultPosition, FromDIP(wxSize(-1, 30)), wxTE_PROCESS_ENTER);
-    input_->SetName(wxS("試聴文"));
-    row->Add(input_, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, gap);
-    auto* examples = new wxButton(preview, wxID_ANY, wxS("例文 ▾"), wxDefaultPosition, FromDIP(wxSize(82, 30)));
-    examples->Bind(wxEVT_BUTTON, [this, examples](wxCommandEvent&) { Examples(examples); });
-    row->Add(examples, 0, wxALIGN_CENTER_VERTICAL);
-    share_ = new wxCheckBox(preview, wxID_ANY, wxS("制作器と連携"), wxDefaultPosition, FromDIP(wxSize(190, -1)));
-    share_->SetToolTip(wxS("声制作器で同じ話し方を開くと、保存前の声と韻律を両方で試聴できます。"));
-#ifdef __WXMSW__
-    share_->SetValue(true);
-#else
-    share_->Disable();
-#endif
-    row->Add(share_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, gap);
-    box->Add(row, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(12));
     auto* legend = new wxBoxSizer(wxHORIZONTAL);
-    legend->Add(Label(preview, wxS("基本周波数  F0  (Hz)"), true), 0, wxALIGN_CENTER_VERTICAL);
-    auto* nucleus = Label(preview, wxS("■ アクセント核"));
-    nucleus->SetForegroundColour(wxColour("#B15A19"));
-    legend->Add(nucleus, 0, wxLEFT | wxALIGN_CENTER_VERTICAL, FromDIP(18));
-    baselineLabel_ = Label(preview, wxS("┄ 保存時"));
-    baselineLabel_->SetMinSize(FromDIP(wxSize(68,-1)));
-    legend->Add(baselineLabel_, 0, wxLEFT | wxALIGN_CENTER_VERTICAL, FromDIP(12));
-    baselineLabel_->SetLabel({});
-    readout_ = Label(preview, {});
-    legend->Add(readout_, 1, wxLEFT | wxALIGN_CENTER_VERTICAL, FromDIP(20));
-    detail_ = Label(preview, wxS("　"));
-    detail_->SetMinSize(FromDIP(wxSize(196, -1)));
+    const int item = wxALIGN_CENTER_VERTICAL | wxRIGHT;
+    legend->Add(ui::Label(preview, wxS("基本周波数 F0（Hz）"), ui::Type::Section), 0, item, inset);
+    keys_ = new wxBoxSizer(wxHORIZONTAL);
+    keys_->Add(ui::CurveKey(preview, wxS("編集中"), false, &curveLabel_), 0, item, inset);
+    baselineKey_ = ui::CurveKey(preview, wxS("保存時"), true);
+    keys_->Add(baselineKey_, 0, item, inset);
+    auto* nucleus = ui::Label(preview, wxS("◆ アクセント核"), ui::Type::Note);
+    ui::ShowState(nucleus, ui::State::Warning);
+    keys_->Add(nucleus, 0, item, inset);
+    keys_->ShowItems(false);
+    legend->Add(keys_, 0, wxALIGN_CENTER_VERTICAL);
+    readout_ = ui::Label(preview, {}, ui::Type::Note, wxST_ELLIPSIZE_END);
+    legend->Add(readout_, 1, item, gap);
+    detail_ = ui::Label(preview, {}, ui::Type::Note, wxST_ELLIPSIZE_END | wxALIGN_RIGHT);
+    detail_->SetMinSize(wxSize(FromDIP(152), detail_->GetCharHeight()));
     legend->Add(detail_, 0, wxALIGN_CENTER_VERTICAL);
-    box->Add(legend, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(14));
+    failure_ = Button(preview, wxS("エラーの詳細…"), [this] {
+        const auto problem = feedback::PreviewProblem(analysisError_, false, Name(path_));
+        previewFailureStatus_ = problem.Summary();
+        feedback::Show(this, problem, true);
+    });
+    failure_->Hide();
+    legend->Add(failure_, 0, wxALIGN_CENTER_VERTICAL);
+    box->Add(legend, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, inset);
     graph_ = new Graph(preview);
+    graph_->SetToolTip(wxS("グラフにマウスを重ねると長さと音程を表示します。クリックで音素を編集できます。"));
     graph_->select = [this](const std::string& p) { SelectPhone(p); };
     graph_->inspect = [this](const wxString& s) { readout_->SetLabel(s); };
-    box->Add(graph_, 1, wxEXPAND | wxBOTTOM, FromDIP(3));
+    box->Add(graph_, 1, wxEXPAND | wxBOTTOM, FromDIP(ui::tight));
     preview->SetSizer(box);
-    layout->Add(preview, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(14));
+    layout->Add(preview, 1, wxEXPAND | wxBOTTOM, inset);
     BuildControls(parent, layout);
-    parent->SetSizer(layout);
-    parent->SetScrollRate(0, FromDIP(16));
-    CreateStatusBar();
+    auto* page = ui::Padded(parent, layout);
+    nesora::Scrollable(parent, page, wxSize(824, 530));
+    feedback::Install(this, true);
+    feedback::Info(this, wxS("新しい韻律を作成しました。"));
+    BuildMenus();
     DiscoverVoices();
+    nesora::Preferences prefs("prosody-maker.json");
+    preview_->Restore(prefs);
+    const auto phone = prefs.Text("phone");
+    if (!phone.empty()) SelectPhone(phone);
+    prefs.SelectTab(tabs_);
+    directory_ = prefs.Directory("directory", directory_);
+    const auto defaultDictionary = dictionary_;
+    const auto custom = prefs.Directory("dictionary");
+    std::error_code ec;
+    if (!custom.empty() && fs::is_regular_file(custom / "sys.dic", ec)) dictionary_ = custom;
+    if (prefs.Flag("manualAdjust")) {
+        manualAdjust_ = true;
+        adjust_->SetValue(prefs.Flag("adjust"));
+    }
+    const auto previous = prefs.Text("voice");
+    for (size_t i = 0; i < voices_.size(); ++i)
+        if (voices_[i].u8string() == previous) voice_->SetSelection(int(i));
     Bind(wxEVT_TIMER, [this](wxTimerEvent&) { Start(false); }, timer_.GetId());
     Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
         const auto seconds = watch_.Time() / 1000.;
         if (wave_.size() <= 44 + seconds * 96000.) {
             playing_.Stop();
             graph_->Cursor(-1);
-            stop_->Disable();
+            preview_->SetRunning(false);
             if (playingSaved_) Schedule();
+            feedback::Completed(this);
         } else graph_->Cursor(seconds);
     }, playing_.GetId());
-    input_->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { ContextChanged(); });
-    input_->Bind(wxEVT_TEXT_ENTER, [this](wxCommandEvent&) { Start(true); });
     voice_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) { ContextChanged(); });
     adjust_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) { manualAdjust_ = true; ContextChanged(); });
-    share_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) { ContextChanged(); });
+    preview_->share->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) { ContextChanged(); });
     Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
         if (UpdateLink()) {
             baseline_.clear();
             Schedule();
         }
     }, linkTimer_.GetId());
-    mode_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
-        const auto last = input_->GetValue();
-        input_->SetValue(alternate_);
-        alternate_ = last;
+    Bind(wxEVT_CLOSE_WINDOW, [this, prefs, defaultDictionary](wxCloseEvent& e) {
+        if (e.CanVeto() && !Confirm()) { e.Veto(); return; }
+        auto data = preview_->Settings();
+        data["tab"] = tabs_->GetSelection();
+        data["phone"] = selectedPhone_;
+        data["directory"] = directory_.u8string();
+        if (dictionary_ != defaultDictionary) data["dictionary"] = dictionary_.u8string();
+        if (manualAdjust_) {
+            data["manualAdjust"] = true;
+            data["adjust"] = adjust_->IsChecked();
+        }
+        const int index = voice_->GetSelection();
+        if (index != wxNOT_FOUND) data["voice"] = voices_[index].u8string();
+        prefs.Save(this, std::move(data));
+        e.Skip();
     });
-    Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent& e) {
-        if (e.CanVeto() && !Confirm()) e.Veto();
-        else e.Skip();
-    });
-    const auto minimum = layout->GetMinSize();
-    SetMinClientSize(FromDIP(wxSize(890, 530)));
-    const auto area = wxGetClientDisplayRect();
-    SetClientSize(std::min(FromDIP(1080), area.width - FromDIP(30)),
-                  std::min(std::max(FromDIP(760), minimum.y + FromDIP(42)), area.height - FromDIP(92)));
-    Centre();
+    const int preferredHeight = std::max(760, ToDIP(page->GetMinSize().y) + 42);
+    prefs.Restore(this, wxSize(1080, preferredHeight));
     Sync();
     if (!initial.empty()) Open(initial);
     linkTimer_.Start(180);
@@ -385,8 +403,8 @@ void Editor::BuildMenus() {
     auto* menus = new wxMenuBar;
     auto* file = new wxMenu;
     file->Append(wxID_NEW, wxS("新規作成\tCtrl+N"));
-    file->Append(wxID_OPEN, wxS("韻律を開く…\tCtrl+O"));
-    file->Append(Folder, wxS("声のフォルダーを開く…\tCtrl+Shift+O"));
+    file->Append(wxID_OPEN, wxS("開く…\tCtrl+O"));
+    file->Append(Folder, wxS("フォルダーを開く…\tCtrl+Shift+O"));
     file->AppendSeparator();
     file->Append(wxID_SAVE, wxS("保存\tCtrl+S"));
     file->Append(ExpandRules, wxS("全パラメーターを展開して保存…"));
@@ -401,37 +419,52 @@ void Editor::BuildMenus() {
     edit->Append(Reset, wxS("すべて初期値に戻す"));
     edit->Append(JsonView, wxS("保存する JSON を表示…"));
     menus->Append(edit, wxS("編集(&E)"));
-    auto* listen = new wxMenu;
-    listen->Append(Play, wxS("読み上げ\tF5"));
-    listen->Append(Compare, wxS("保存時の設定で読み上げ\tShift+F5"));
-    listen->Append(StopSound, wxS("停止\tEsc"));
-    listen->AppendSeparator();
-    listen->Append(Voice, wxS("試聴する声を選ぶ…"));
-    listen->Append(Dictionary, wxS("Open JTalk の辞書を選ぶ…"));
-    menus->Append(listen, wxS("試聴(&P)"));
+    preview_->AddMenu(menus);
+    auto* settings = new wxMenu;
+    settings->Append(Voice, wxS("試聴する声を選ぶ…"));
+    nesora::makerui::CheckItem(settings, wxS("声の音程補正"), adjust_);
+    settings->AppendSeparator();
+    settings->Append(Dictionary, wxS("Open JTalk の辞書を選ぶ…"));
+    menus->Append(settings, wxS("設定(&S)"));
+    nesora::app::AddHelp(this, menus, ui::App::Prosody,
+        wxS("Ctrl+O で韻律ファイル、Ctrl+Shift+O で話し方のフォルダーを開きます。\n")
+        wxS("設定を調整し、F5 または入力欄の外で Space を押すと試聴できます。\n")
+        wxS("「例文」から試聴文を選べます。入力欄では Enter で読み上げ、Shift+Enter で改行します。\n")
+        wxS("Shift+F5 で保存時の韻律と比較できます。停止は Esc です。\n")
+        wxS("元に戻すには Ctrl+Z、やり直すには Ctrl+Y または Ctrl+Shift+Z を使います。\n")
+        wxS("タイトルの * は未保存の変更です。Ctrl+S で保存します。"), &engineVersion_);
     SetMenuBar(menus);
+    Bind(wxEVT_CHAR_HOOK, [this](wxKeyEvent& e) {
+        if (preview_->input->HasFocus() && e.GetModifiers() == wxMOD_CONTROL &&
+            (e.GetKeyCode() == 'Z' || e.GetKeyCode() == 'Y'))
+            History(e.GetKeyCode() == 'Y');
+        else if (e.GetKeyCode() == 'Z' && e.GetModifiers() == (wxMOD_CONTROL | wxMOD_SHIFT))
+            History(true);
+        else if (nesora::makerui::PlayOnSpace(e, preview_->play)) {
+            if (!e.IsAutoRepeat()) Start(true);
+        } else e.Skip();
+    });
     Bind(wxEVT_MENU, [this](wxCommandEvent& e) {
         switch (e.GetId()) {
         case wxID_NEW:
             if (Confirm()) {
                 path_.clear();
+                source_.reset();
                 fileLabel_.clear();
                 baseline_.clear();
                 doc_.Load(Defaults());
                 Sync();
+                feedback::Info(this, wxS("新しい韻律を作成しました。"));
             }
             break;
         case wxID_OPEN: PickFile(false); break;
         case Folder: PickFile(true); break;
         case wxID_SAVE: Save(false); break;
         case ExpandRules:
-            if (wxMessageBox(wxS("省略した項目を現在の初期値で補い、全項目を保存しますか？"),
-                             title, wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION, this) == wxYES) {
-                auto before = doc_;
-                doc_.Expand();
-                if (!Save(false)) doc_ = std::move(before);
-                Sync();
-            }
+            if (nesora::dialogs::Confirm(this, wxS("全パラメーターの保存"),
+                    wxS("「") + DocumentName() + wxS("」の韻律を全項目保存しますか？"),
+                    wxS("保存"), wxS("省略した項目を現在の初期値で補います。")))
+                Save(false, true);
             break;
         case wxID_SAVEAS: Save(true); break;
         case wxID_EXIT: Close(); break;
@@ -439,9 +472,6 @@ void Editor::BuildMenus() {
         case wxID_REDO: History(true); break;
         case Reset: doc_.ResetAll(); Sync(); break;
         case JsonView: ShowJson(); break;
-        case Play: Start(true); break;
-        case Compare: Start(true, true); break;
-        case StopSound: Stop(); break;
         case Voice: PickVoice(); break;
         case Dictionary: {
             wxDirDialog dlg(this, wxS("sys.dic のある辞書フォルダー"), Name(dictionary_), wxDD_DIR_MUST_EXIST);
@@ -461,25 +491,28 @@ void Editor::Sync() {
     Edited();
 }
 
+wxString Editor::DocumentName() const {
+    return path_.empty() ? wxString(wxS("新しい韻律")) : fileLabel_;
+}
+
 void Editor::Edited() {
-    const auto name = path_.empty() ? wxString(wxS("新しい韻律")) :
-        fileLabel_;
-    title_->SetLabel((doc_.Dirty() ? wxString(wxS("●  ")) : wxString()) + name);
-    title_->SetToolTip(Name(path_));
-    SetTitle((doc_.Dirty() ? "* " : "") + name + wxS("  —  ") + title);
+    const auto name = DocumentName();
+    title_->SetLabelText(name);
+    title_->SetToolTip(path_.empty() ? name : name + "\n" + Name(path_));
+    SetTitle(nesora::makerui::Title(name, doc_.Dirty()));
     undo_->Enable(doc_.CanUndo());
     redo_->Enable(doc_.CanRedo());
-    compare_->Enable(doc_.Dirty());
+    if (modified_->Show(doc_.Dirty())) modified_->GetParent()->Layout();
+    preview_->SetDocument(true, doc_.Dirty());
     GetMenuBar()->Enable(wxID_UNDO, doc_.CanUndo());
     GetMenuBar()->Enable(wxID_REDO, doc_.CanRedo());
-    GetMenuBar()->Enable(Compare, doc_.Dirty());
     if (UpdateLink()) baseline_.clear();
     Schedule();
 }
 
 void Editor::History(bool redo) {
-    if (input_->HasFocus()) {
-        if (redo) input_->Redo(); else input_->Undo();
+    if (preview_->input->HasFocus()) {
+        if (redo) preview_->input->Redo(); else preview_->input->Undo();
         return;
     }
     if (redo) doc_.Redo(); else doc_.Undo();
@@ -488,44 +521,65 @@ void Editor::History(bool redo) {
 
 bool Editor::Confirm() {
     if (!doc_.Dirty()) return true;
-    auto result = wxMessageBox(wxS("編集中の韻律を保存しますか？"), title,
-                               wxYES_NO | wxCANCEL | wxICON_QUESTION, this);
-    return result == wxNO || (result == wxYES && Save(false));
+    const int answer = nesora::dialogs::Unsaved(this, DocumentName(), wxS("韻律"));
+    return answer == wxID_NO || (answer == wxID_YES && Save(false));
 }
 
-bool Editor::Save(bool saveAs) {
+bool Editor::Save(bool saveAs, bool expand) {
+    using namespace nesora::dialogs;
     try {
-        auto path = path_;
-        if (saveAs || path.empty()) {
-            wxFileDialog dialog(this, wxS("韻律を保存"), Name(directory_),
-                                path.empty() ? wxString("prosody.json") : Name(path.filename()),
-                                "JSON (*.json)|*.json", wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
-            if (dialog.ShowModal() != wxID_OK) return false;
-            path = Path(dialog.GetPath());
-        } else if (fs::exists(path)) {
-            bool unchanged = false;
-            try { unchanged = ReadRules(path) == doc_.Saved(); } catch (const std::exception&) {}
-            if (!unchanged && wxMessageBox(wxS("外部でファイルが変更されています。上書きしますか？"),
-                title, wxYES_NO | wxNO_DEFAULT | wxICON_WARNING, this) != wxYES) return false;
+        // Don't alter the live document or its undo history if saving is cancelled.
+        auto prepared = doc_;
+        if (expand) prepared.Expand();
+        ::Validate(prepared.Current());
+        const auto bytes = prepared.Current().dump(2) + "\n";
+        for (;;) {
+            auto path = path_;
+            if (saveAs || path.empty()) {
+                wxFileDialog dialog(this, wxS("名前を付けて保存"), Name(directory_),
+                                    path.empty() ? wxString("prosody.json") : Name(path.filename()),
+                                    "JSON (*.json)|*.json", wxFD_SAVE);
+                if (dialog.ShowModal() != wxID_OK) return false;
+                path = Path(dialog.GetPath());
+            }
+            const auto name = Name(path.filename()).Lower();
+            if (name == "voice.json" || name == "profile.json")
+                throw std::runtime_error("声やプロフィールを上書きできません。prosody.json など別の名前を指定してください。");
+
+            const bool current = SameFile(path, path_);
+            const auto expected = current ? source_ : ReadSnapshot(path);
+            if (!current && expected && !Overwrite(this, Name(path))) return false;
+            if (ReadSnapshot(path) == expected && WriteIfUnchanged(path, bytes, expected)) {
+                path_ = path;
+                directory_ = path.parent_path();
+                fileLabel_ = DocumentLabel(path);
+                source_ = bytes;
+                doc_ = std::move(prepared);
+                doc_.MarkSaved();
+                baseline_.clear();
+                Edited();
+                feedback::Info(this, DocumentName() + wxS("の韻律を保存しました。"));
+                return true;
+            }
+            if (current) {
+                const auto choice = ExternalChange(this, DocumentName() + wxS(" の韻律"), Name(path_));
+                if (choice == Resolution::Reload) {
+                    try { LoadDocument(path_, false); }
+                    catch (const std::exception& e) {
+                        feedback::Error(this, wxS("韻律を再読み込みできません"), Text(e.what()),
+                            wxS("ファイルの場所と内容を確認するか、編集中の韻律を別名で保存してください。"), Name(path_));
+                    }
+                    // Stay on the reloaded document, even during a close/open request.
+                    return false;
+                }
+                if (choice != Resolution::SaveAs) return false;
+            } else if (!nesora::dialogs::Confirm(this, wxS("保存先の変更"), wxS("確認中に保存先が変更されました。"),
+                                wxS("名前を付けて保存…"), Name(path))) return false;
+            saveAs = true;
         }
-        const auto name = Name(path.filename()).Lower();
-        if (name == "voice.json" || name == "profile.json")
-            throw std::runtime_error("声やプロフィールを上書きできません。prosody.json など別の名前を指定してください。");
-        ::Validate(doc_.Current());
-        auto bytes = doc_.Current().dump(2) + "\n";
-        wxTempFile safe(Name(path));
-        if (!safe.IsOpened() || !safe.Write(bytes.data(), bytes.size()) || !safe.Commit())
-            throw std::runtime_error("ファイルを保存できません。保存先を確認してください。");
-        path_ = path;
-        directory_ = path.parent_path();
-        fileLabel_ = FolderLabel(directory_, IsStyle(directory_)) + "  /  " + Name(path.filename());
-        doc_.MarkSaved();
-        baseline_.clear();
-        Edited();
-        Status(wxS("保存しました　") + Name(path));
-        return true;
     } catch (const std::exception& e) {
-        wxMessageBox(Text(e.what()), wxS("保存できませんでした"), wxOK | wxICON_ERROR, this);
+        feedback::Error(this, wxS("韻律を保存できません"), Text(e.what()),
+            wxS("保存先の書き込み権限と空き容量を確認し、必要に応じて別名で保存してください。"), DocumentName());
         return false;
     }
 }
@@ -562,35 +616,51 @@ void Editor::Open(fs::path path) {
             }
             path /= "prosody.json";
         }
+        if (!Confirm()) return;
         const bool fresh = folder && !fs::exists(path);
         if (fresh && !fs::is_regular_file(path.parent_path() / "voice.json"))
             throw std::runtime_error("voice.json または prosody.json のあるフォルダーを選択してください。");
-        if (!Confirm()) return;
-        auto settings = fresh ? Defaults() : ReadRules(path);
-        doc_.Load(std::move(settings));
-        baseline_.clear();
-        path_ = path;
-        directory_ = path.parent_path();
-        fileLabel_ = FolderLabel(directory_, IsStyle(directory_)) + "  /  " + Name(path.filename());
-        auto voice = directory_ / "voice.json";
-        if (fresh) fileLabel_ += wxS(" （新規）");
-        if (fs::is_regular_file(voice)) ChooseVoice(voice);
-        Sync();
+        LoadDocument(path, fresh);
     } catch (const std::exception& e) {
-        wxMessageBox(Text(e.what()), wxS("韻律を開けませんでした"), wxOK | wxICON_ERROR, this);
+        feedback::Error(this, wxS("韻律を読み込めません"), Text(e.what()),
+            wxS("韻律ファイルの場所と形式を確認し、もう一度開いてください。"), Name(path));
     }
+}
+
+void Editor::LoadDocument(const fs::path& path, bool fresh) {
+    std::optional<std::string> bytes;
+    if (!fresh) bytes = ReadFile(path);
+    auto label = DocumentLabel(path);
+    const auto voice = path.parent_path() / "voice.json";
+    const bool hasVoice = fs::is_regular_file(voice);
+    doc_.Load(fresh ? Defaults() : Json::parse(*bytes));
+    source_ = std::move(bytes);
+    baseline_.clear();
+    path_ = path;
+    directory_ = path.parent_path();
+    fileLabel_ = label;
+    if (fresh) fileLabel_ += wxS(" （新規）");
+    if (hasVoice) ChooseVoice(voice);
+    Sync();
+    feedback::Info(this, DocumentName() + (fresh ? wxS("の韻律を作成しました。") : wxS("の韻律を読み込みました。")));
 }
 
 void Editor::ShowJson() {
     wxDialog dialog(this, wxID_ANY, wxS("保存する JSON"), wxDefaultPosition, FromDIP(wxSize(620, 580)),
                     wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
     auto* box = new wxBoxSizer(wxVERTICAL);
+    ui::Page(&dialog);
     auto* view = new wxTextCtrl(&dialog, wxID_ANY, Text(doc_.Current().dump(2)),
         wxDefaultPosition, wxDefaultSize, wxTE_MULTILINE | wxTE_READONLY | wxHSCROLL | wxTE_RICH2);
-    view->SetFont(wxFontInfo(10).Family(wxFONTFAMILY_TELETYPE));
-    box->Add(view, 1, wxEXPAND | wxALL, FromDIP(12));
-    box->Add(dialog.CreateButtonSizer(wxOK), 0, wxALIGN_RIGHT | wxBOTTOM | wxRIGHT, FromDIP(12));
-    dialog.SetSizer(box);
+    view->SetFont(ui::Font(ui::Type::Code));
+    view->SetMargins(FromDIP(ui::inset), FromDIP(ui::inset));
+    ui::Paint(view, ui::Surface::Content);
+    box->Add(view, 1, wxEXPAND | wxBOTTOM, FromDIP(ui::inset));
+    auto* close = ui::Button(&dialog, wxS("閉じる"), wxID_OK);
+    close->SetDefault();
+    box->Add(close, 0, wxALIGN_RIGHT);
+    dialog.SetSizer(ui::Padded(&dialog, box));
+    dialog.CentreOnParent();
     dialog.ShowModal();
 }
 
@@ -647,37 +717,6 @@ void Editor::PickVoice() {
     ContextChanged();
 }
 
-void Editor::Examples(wxButton* button) {
-    struct Example { wxString name, text; bool aques; };
-    std::vector<Example> examples = {
-        {wxS("平叙文"), wxS("明日は雨。"), false},
-        {wxS("疑問文"), wxS("明日は雨？"), false},
-        {wxS("自然下降と休止"), wxS("朝の光が窓から差し込んで、部屋が明るくなりました。"), false},
-        {wxS("アクセント核"), wxS("ハ'シガ、ハシ'ガ、ハシガ。"), true},
-        {wxS("ダウンステップ"), wxS("ア'メガ/ア'メガ/ア'メガ、ア'メガ。"), true},
-        {wxS("長音・促音・撥音"), wxS("ガッコー、ホントー？"), true},
-        {wxS("マイクロプロソディ"), wxS("カガカガ/タダタダ、キギキギ/タンタン。"), true},
-    };
-    if (voice_->GetSelection() != wxNOT_FOUND) {
-        const auto data = nesora::styles::Metadata(voices_.at(voice_->GetSelection()));
-        if (data.contains("sampleText")) {
-            for (bool kana : {false, true}) {
-                const auto value = nesora::styles::Text(data.at("sampleText"), kana ? "aques" : "text");
-                if (!value.empty()) examples.push_back({kana ? wxS("声の試聴文（記法）") : wxS("声の試聴文"), Text(value), kana});
-            }
-        }
-    }
-    wxMenu menu;
-    int i = 0;
-    for (const auto& example : examples) menu.Append(1000 + i++, example.name);
-    int index = button->GetPopupMenuSelectionFromUser(menu, wxPoint(0, button->GetSize().y)) - 1000;
-    if (index < 0 || index >= i) return;
-    auto& example = examples[index];
-    if (mode_->GetSelection() != int(example.aques)) alternate_ = input_->GetValue();
-    mode_->SetSelection(example.aques ? 1 : 0);
-    input_->SetValue(example.text);
-}
-
 Editor::~Editor() {
     linkTimer_.Stop();
     timer_.Stop();
@@ -685,15 +724,35 @@ Editor::~Editor() {
     wxSound::Stop();
 }
 
-void Editor::Status(const wxString& text) {
-    SetStatusText(text);
-    GetStatusBar()->SetToolTip(text);
+void Editor::ClearLegend() {
+    readout_->SetLabel({});
+    detail_->SetLabel({});
+    keys_->ShowItems(false);
+    graph_->GetParent()->Layout();
+}
+
+void Editor::PreviewFailed(const wxString& reason, bool listen) {
+    preview_->SetRunning(false);
+    ClearLegend();
+    const auto problem = feedback::PreviewProblem(reason, listen, Name(path_));
+    graph_->Clear(feedback::Wrap(graph_, problem.reason + "\n" + problem.action,
+                                 std::max(FromDIP(320), graph_->GetClientSize().x - FromDIP(32))));
+    if (listen) {
+        previewFailureStatus_ = problem.Summary();
+        feedback::Show(this, problem);
+    } else {
+        // A background refresh must never interrupt typing or replace a save notification.
+        analysisError_ = reason;
+        detail_->Hide();
+        failure_->Show();
+        failure_->GetParent()->Layout();
+    }
 }
 
 bool Editor::UpdateLink() {
     const auto index = voice_->GetSelection();
     fs::path folder;
-    if (share_->IsChecked() && !path_.empty() && index != wxNOT_FOUND) {
+    if (preview_->share->IsChecked() && !path_.empty() && index != wxNOT_FOUND) {
         const auto& selected = voices_[index];
         std::error_code ec;
         if (fs::equivalent(path_.parent_path() / "voice.json", selected, ec))
@@ -710,7 +769,7 @@ bool Editor::UpdateLink() {
         adjust_->SetValue(!link_.Peer().empty());
         state = exchange();
     }
-    ShowLinkState(share_, state);
+    ShowLinkState(preview_->share, state);
     return previous != link_.Peer();
 }
 
@@ -725,20 +784,27 @@ void Editor::Schedule() {
     ++generation_;
     pending_ = false;
     timer_.StartOnce(260);
-    play_->Enable(!input_->IsEmpty());
     if (voice_->GetSelection() != wxNOT_FOUND)
         voice_->SetToolTip(Name(voices_[voice_->GetSelection()]));
-    detail_->SetLabel(wxS("更新中…"));
+    if (failure_->IsShown()) {
+        failure_->Hide();
+        detail_->Show();
+        failure_->GetParent()->Layout();
+        analysisError_.clear();
+    }
+    detail_->SetLabel(wxS("韻律を解析しています…"));
 }
 
 void Editor::StopAudio() {
-    if (!sound_ && !stop_->IsEnabled()) return;
+    const bool active = preview_->stop->IsEnabled();
+    if (!sound_ && !active) return;
+    if (active) feedback::Stopped(this);
     playing_.Stop();
     graph_->Cursor(-1);
     wxSound::Stop();
     sound_.reset();
     wave_.clear();
-    stop_->Disable();
+    preview_->SetRunning(false);
 }
 
 void Editor::Stop() {
@@ -751,7 +817,8 @@ void Editor::Start(bool listen, bool saved) {
     if (listen) {
         StopAudio();
         ++generation_;
-        stop_->Enable();
+        preview_->SetRunning(true);
+        feedback::Synthesizing(this);
     }
     if (job_) {
         pending_ = true;
@@ -761,37 +828,37 @@ void Editor::Start(bool listen, bool saved) {
     }
     pending_ = false;
     const auto index = voice_->GetSelection();
-    auto text = input_->GetValue();
+    auto text = preview_->input->GetValue();
     text.Trim().Trim(false);
     if (text.empty()) {
         graph_->Clear(wxS("試聴する文を入力してください。"));
-        detail_->SetLabel({});
-        Status({});
-        stop_->Disable();
-        baselineLabel_->SetLabel({});
+        ClearLegend();
+        preview_->SetRunning(false);
         return;
     }
     const auto voice = index == wxNOT_FOUND ? fs::path{} : voices_[index];
     Json request = {
         {"rules", saved ? doc_.Saved() : doc_.Current()}, {"text", text.utf8_string()},
         {"dictionary", dictionary_.u8string()}, {"voice", voice.u8string()},
-        {"adjust", adjust_->IsChecked()}, {"sound", listen}, {"aques", mode_->GetSelection() == 1}
+        {"adjust", adjust_->IsChecked()}, {"sound", listen}, {"aques", preview_->mode->GetSelection() == 1}
     };
     if (!link_.Peer().empty()) request["voiceDraft"] = link_.Peer();
-    Status(listen ? wxS("合成しています…") : wxS("韻律を解析しています…"));
+    if (listen && failure_->IsShown()) {
+        analysisError_.clear();
+        failure_->Hide();
+        detail_->Show();
+        failure_->GetParent()->Layout();
+    }
     try {
-        job_ = PreviewJob::Start(request, [this, saved, id = generation_](Result result) {
-            Finished(std::move(result), saved, id);
+        job_ = PreviewJob::Start(request, [this, listen, saved, id = generation_](Result result) {
+            Finished(std::move(result), listen, saved, id);
         });
     } catch (const std::exception& e) {
-        Status(Text(e.what()));
-        graph_->Clear(wxS("解析できませんでした。"));
-        detail_->SetLabel({});
-        stop_->Disable();
+        PreviewFailed(Text(e.what()), listen);
     }
 }
 
-void Editor::Finished(Result result, bool saved, unsigned generation) {
+void Editor::Finished(Result result, bool listen, bool saved, unsigned generation) {
     job_ = nullptr;
     if (pending_) {
         Start(pendingAudio_, pendingSaved_);
@@ -799,30 +866,34 @@ void Editor::Finished(Result result, bool saved, unsigned generation) {
     }
     if (generation != generation_) return;
     readout_->SetLabel({});
-    baselineLabel_->SetLabel({});
-    if (!result.error.empty() || result.data.empty()) {
-        Status(result.error);
-        graph_->Clear(wxS("解析できませんでした。画面下のメッセージを確認してください。"));
-        detail_->SetLabel({});
-        stop_->Disable();
+    if (!result.error.empty() || result.data.empty() || (listen && result.wave.empty())) {
+        PreviewFailed(result.error.empty() ? wxString(wxS("本体から処理結果を取得できませんでした。")) : result.error, listen);
         return;
     }
+    engineVersion_ = Text(result.data.at("engineVersion").get<std::string>());
+    preview_->SetEngine(engineVersion_);
+    if (!listen && !previewFailureStatus_.empty() && GetStatusBar()->GetStatusText() == previewFailureStatus_)
+        feedback::Info(this, wxS("韻律の解析が完了しました。"));
+    previewFailureStatus_.clear();
     if (saved || !doc_.Dirty()) baseline_ = result.data.at("f0").get<std::vector<double>>();
     bool overlay = !saved && doc_.Dirty() && !baseline_.empty();
-    baselineLabel_->SetLabel(overlay ? wxS("┄ 保存時") : wxS(""));
+    curveLabel_->SetLabelText(saved ? wxS("保存時") : wxS("編集中"));
+    keys_->ShowItems(true);
+    baselineKey_->Show(overlay);
+    graph_->GetParent()->Layout();
     graph_->ShowResult(result.data, overlay ? baseline_ : std::vector<double>{});
     const auto seconds = result.data.at("frame_seconds").get<double>() * result.data.at("f0").size();
     detail_->SetLabel((saved ? wxString(wxS("保存時")) : wxString(wxS("現在の設定")))
                      + wxString::Format(wxS("    %.2f 秒"), seconds));
-    Status(wxS("グラフにマウスを重ねると長さと音程を表示します。クリックで音素を編集できます。"));
     if (!result.wave.empty()) {
         sound_.reset();
         wave_ = std::move(result.wave);
         sound_ = std::make_unique<wxSound>(wave_.size(), wave_.data());
         if (!sound_->IsOk() || !sound_->Play(wxSOUND_ASYNC)) {
-            Status(wxS("音声を再生できません。出力デバイスを確認してください。"));
-            stop_->Disable();
+            preview_->SetRunning(false);
+            feedback::PlaybackError(this, DocumentName());
         } else {
+            feedback::Playing(this);
             playingSaved_ = saved;
             watch_.Start();
             playing_.Start(30);
