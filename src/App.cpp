@@ -3,6 +3,12 @@
 class ProsodyApp final : public wxApp {
     bool OnInit() override {
         SetAppName("NesoraFuruProsodyMaker");
+#ifdef _WIN32
+        if (argc == 3 && wxString(argv[1]) == "--preview-memory") {
+            result_ = RunMemoryPreview(argv[2]);
+            return true;
+        }
+#endif
         if (argc == 3 && wxString(argv[1]) == "--preview") {
             result_ = RunPreview(Path(argv[2]));
         } else {

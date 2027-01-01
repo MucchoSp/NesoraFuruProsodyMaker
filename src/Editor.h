@@ -3,12 +3,11 @@
 #include <wx/wx.h>
 #include "MakerLink.h"
 #include <wx/notebook.h>
-#include <wx/sound.h>
 #include <wx/stopwatch.h>
 #include <memory>
 #include <optional>
 
-namespace nesora::makerui { class PreviewControls; }
+namespace nesora::makerui { class PreviewControls; struct PreviewSource; }
 class Graph;
 class Knob;
 
@@ -31,18 +30,24 @@ private:
     void PickFile(bool folder);
     void PickVoice();
     void ShowJson();
+    void ShowBackups(bool choose = false);
+    bool SaveSettings();
+    int defaultVoice_ = wxNOT_FOUND;
+    fs::path defaultDictionary_;
     void DiscoverVoices();
     void ChooseVoice(const fs::path& filename);
     void Schedule();
+    void CancelJob();
     void Start(bool listen, bool saved = false);
     void Stop();
-    void Finished(Result result, bool listen, bool saved, unsigned generation);
+    void Finished(Result result, bool listen, bool saved,
+                  const nesora::makerui::PreviewSource& source);
     void PreviewFailed(const wxString& reason, bool listen);
     wxButton* failure_;
     wxString analysisError_, previewFailureStatus_;
 
     Document doc_;
-    fs::path path_, directory_, dictionary_;
+    fs::path path_, directory_, dictionary_, failedOpen_;
     wxString fileLabel_;
     std::optional<std::string> source_;
     wxString engineVersion_;
@@ -76,8 +81,4 @@ private:
     void StopAudio();
     void ContextChanged();
     PreviewJob* job_ = nullptr;
-    unsigned generation_ = 0;
-    bool pending_ = false, pendingAudio_ = false, pendingSaved_ = false;
-    std::string wave_;
-    std::unique_ptr<wxSound> sound_;
 };

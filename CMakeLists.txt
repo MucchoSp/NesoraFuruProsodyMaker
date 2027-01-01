@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(NesoraFuruProsodyMaker VERSION 0.11.0 LANGUAGES C CXX)
+project(NesoraFuruProsodyMaker VERSION 0.15.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(MSVC)
@@ -8,6 +8,8 @@ endif()
 
 set(NESORA_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../NesoraFuru" CACHE PATH "NesoraFuru source directory")
 set(WX_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../NesoraFuruVoiceMaker/lib/wxWidgets" CACHE PATH "wxWidgets source directory")
+set(NESORA_APP_COMMON "${CMAKE_CURRENT_SOURCE_DIR}/../NesoraFuruVoiceManager/shared" CACHE PATH "Shared application headers and build tools")
+include("${NESORA_APP_COMMON}/cmake/NesoraSourcePaths.cmake")
 if(EXISTS "${WX_SOURCE}/CMakeLists.txt")
     set(wxBUILD_SHARED OFF CACHE BOOL "")
     set(wxUSE_WEBVIEW OFF CACHE BOOL "")
@@ -22,7 +24,6 @@ else()
     find_package(wxWidgets CONFIG REQUIRED COMPONENTS core base)
 endif()
 
-set(NESORA_APP_COMMON "${CMAKE_CURRENT_SOURCE_DIR}/../NesoraFuruVoiceManager/shared" CACHE PATH "Shared application headers and build tools")
 if(NOT EXISTS "${NESORA_APP_COMMON}/include/NesoraMakerEngine.h")
     message(FATAL_ERROR "Set NESORA_APP_COMMON to the VoiceManager shared directory.")
 endif()
@@ -56,7 +57,12 @@ if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
     set_property(SOURCE src/Editor.cpp src/App.cpp APPEND PROPERTY OBJECT_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/src/Editor.h")
     set_property(SOURCE src/Rules.cpp APPEND PROPERTY OBJECT_DEPENDS "${NESORA_APP_COMMON}/include/NesoraVoiceFormat.h")
+    set_property(SOURCE src/App.cpp src/Editor.cpp src/Preview.cpp APPEND PROPERTY OBJECT_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/Preview.h" "${NESORA_APP_COMMON}/include/NesoraPreviewChannel.h")
     set_property(SOURCE src/Preview.cpp APPEND PROPERTY OBJECT_DEPENDS
+        "${NESORA_APP_COMMON}/include/NesoraPreviewDictionary.h"
+        "${NESORA_APP_COMMON}/include/NesoraPreviewPcm.h"
+        "${NESORA_APP_COMMON}/include/NesoraPreviewRules.h"
         "${NESORA_APP_COMMON}/include/NesoraEngineSelection.h"
         "${NESORA_APP_COMMON}/include/NesoraVoiceFormat.h"
         "${NESORA_APP_COMMON}/include/NesoraMakerEngine.h" "${NESORA_APP_COMMON}/include/NesoraUserDirectory.h")
@@ -66,10 +72,17 @@ include("${NESORA_APP_COMMON}/cmake/NesoraApplication.cmake")
 nesora_application_info(NesoraFuruProsodyMaker "音諳零号機四型 韻律制作器" "NesoraFuruProsodyMaker" APP)
 if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
     set_property(SOURCE src/Editor.cpp APPEND PROPERTY OBJECT_DEPENDS
+        "${NESORA_APP_COMMON}/include/NesoraBackupHistory.h" "${NESORA_APP_COMMON}/include/NesoraMakerBackups.h"
+        "${NESORA_APP_COMMON}/include/NesoraDirectoryLock.h"
+        "${NESORA_APP_COMMON}/include/NesoraMakerSettings.h" "${NESORA_APP_COMMON}/include/NesoraPreviewStatus.h"
+        "${NESORA_APP_COMMON}/include/NesoraPreviewWave.h" "${NESORA_SOURCE}/src/NesoraWave.h"
+        "${NESORA_APP_COMMON}/include/NesoraWaveExport.h"
+        "${NESORA_APP_COMMON}/include/NesoraEngineLoader.h" "${NESORA_APP_COMMON}/include/NesoraEngineSelection.h"
         "${NESORA_APP_COMMON}/include/NesoraPreferences.h" "${NESORA_APP_COMMON}/include/NesoraUserDirectory.h"
-        "${NESORA_APP_COMMON}/include/NesoraAbout.h" "${NESORA_APP_COMMON}/include/NesoraMakerUi.h" "${CMAKE_CURRENT_BINARY_DIR}/NesoraAppInfo.h")
+        "${NESORA_APP_COMMON}/include/NesoraAbout.h" "${NESORA_APP_COMMON}/include/NesoraLicenseViewer.h"
+        "${NESORA_APP_COMMON}/include/NesoraMakerUi.h" "${CMAKE_CURRENT_BINARY_DIR}/NesoraAppInfo.h")
     set_property(SOURCE src/Editor.cpp APPEND PROPERTY OBJECT_DEPENDS
-        "${NESORA_APP_COMMON}/include/NesoraDialogs.h")
+        "${NESORA_APP_COMMON}/include/NesoraDialogs.h" "${NESORA_APP_COMMON}/include/NesoraDocumentFile.h")
     set_property(SOURCE src/Editor.cpp APPEND PROPERTY OBJECT_DEPENDS
         "${NESORA_APP_COMMON}/include/NesoraFeedback.h")
     set_property(SOURCE src/Editor.cpp src/Graph.cpp APPEND PROPERTY OBJECT_DEPENDS

@@ -44,6 +44,7 @@ public:
     bool CanRedo() const { return !future_.empty(); }
     void FinishEdit() { editing_.clear(); }
     void Load(Json settings);
+    void Restore(Json settings);
     void MarkSaved();
     void Change(const Field& field, double value, bool merge);
     void ResetAll();

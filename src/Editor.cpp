@@ -1,6 +1,7 @@
 #include <NesoraAbout.h>
 #include <NesoraFeedback.h>
 #include <NesoraDialogs.h>
+#include <NesoraBackupHistory.h>
 #include <wx/iconbndl.h>
 #include <NesoraMakerUi.h>
 #include <NesoraTheme.h>
@@ -17,7 +18,7 @@
 namespace feedback = nesora::feedback;
 namespace ui = nesora::theme;
 namespace {
-enum { Folder = wxID_HIGHEST+1, Reset, ExpandRules, JsonView, Voice, Dictionary };
+enum { Folder = wxID_HIGHEST+1, Reset, ExpandRules, JsonView, Voice, Dictionary, BackupHistory, RecoverBackup };
 const wxString title = wxString::FromUTF8(nesora::app::name);
 
 wxString StyleLabel(const fs::path& folder) {
@@ -273,12 +274,20 @@ Editor::Editor(const fs::path& initial) : wxFrame(nullptr, wxID_ANY, title), lin
     tool(wxS("JSON 表示"), JsonView);
     layout->Add(header, 0, wxEXPAND | wxBOTTOM, inset);
 
-    preview_ = new nesora::makerui::PreviewControls(parent);
+    preview_ = new nesora::makerui::PreviewControls(parent, nesora::backups::Kind::Prosody);
+    preview_->inspect = [this] {
+        const auto index = voice_->GetSelection();
+        const auto path = index == wxNOT_FOUND ? fs::path{} : voices_.at(index);
+        const bool paired = !link_.Peer().empty();
+        const auto data = paired ? nlohmann::json::parse(link_.Peer(), nullptr, false)
+                                 : nesora::styles::Metadata(path);
+        return nesora::makerui::PreviewStatus::Check(false, path, data, dictionary_, paired);
+    };
     preview_->listen = [this](bool saved) { Start(true, saved); };
     preview_->cancel = [this] { Stop(); };
     preview_->changed = [this] { ContextChanged(); };
     preview_->samples = [this]() -> nesora::makerui::Samples {
-        UpdateLink();
+        if (UpdateLink()) Schedule();
         if (!link_.Peer().empty())
             return nesora::makerui::VoiceSamples(Json::parse(link_.Peer(), nullptr, false));
         const auto index = voice_->GetSelection();
@@ -287,9 +296,10 @@ Editor::Editor(const fs::path& initial) : wxFrame(nullptr, wxID_ANY, title), lin
     };
 
     // Only the prosody editor can audition another voice.
-    voice_ = new wxChoice(preview_, wxID_ANY, wxDefaultPosition, FromDIP(wxSize(210, -1)));
+    voice_ = new wxChoice(preview_, wxID_ANY);
+    voice_->SetMinSize(FromDIP(wxSize(132, -1)));
     voice_->SetName(wxS("試聴する声"));
-    preview_->actions->Add(voice_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, gap);
+    preview_->actions->Add(voice_, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, gap);
     preview_->actions->Add(Button(preview_, wxS("声を選ぶ…"), [this] { PickVoice(); }),
                            0, wxALIGN_CENTER_VERTICAL | wxRIGHT, gap);
     adjust_ = new wxCheckBox(preview_, wxID_ANY, wxS("声の音程補正"));
@@ -334,18 +344,19 @@ Editor::Editor(const fs::path& initial) : wxFrame(nullptr, wxID_ANY, title), lin
     layout->Add(preview, 1, wxEXPAND | wxBOTTOM, inset);
     BuildControls(parent, layout);
     auto* page = ui::Padded(parent, layout);
-    nesora::Scrollable(parent, page, wxSize(824, 530));
+    nesora::Scrollable(parent, page, wxSize(824, 570));
     feedback::Install(this, true);
     feedback::Info(this, wxS("新しい韻律を作成しました。"));
     BuildMenus();
     DiscoverVoices();
-    nesora::Preferences prefs("prosody-maker.json");
+    defaultVoice_ = voice_->GetSelection();
+    const auto& prefs = preview_->settings.prefs;
     preview_->Restore(prefs);
     const auto phone = prefs.Text("phone");
     if (!phone.empty()) SelectPhone(phone);
     prefs.SelectTab(tabs_);
     directory_ = prefs.Directory("directory", directory_);
-    const auto defaultDictionary = dictionary_;
+    defaultDictionary_ = dictionary_;
     const auto custom = prefs.Directory("dictionary");
     std::error_code ec;
     if (!custom.empty() && fs::is_regular_file(custom / "sys.dic", ec)) dictionary_ = custom;
@@ -358,45 +369,50 @@ Editor::Editor(const fs::path& initial) : wxFrame(nullptr, wxID_ANY, title), lin
         if (voices_[i].u8string() == previous) voice_->SetSelection(int(i));
     Bind(wxEVT_TIMER, [this](wxTimerEvent&) { Start(false); }, timer_.GetId());
     Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
-        const auto seconds = watch_.Time() / 1000.;
-        if (wave_.size() <= 44 + seconds * 96000.) {
+        const auto elapsed = watch_.Time();
+        if (!preview_->PlayingWave()) return;
+        if (elapsed >= preview_->PlaybackMs()) {
             playing_.Stop();
             graph_->Cursor(-1);
             preview_->SetRunning(false);
             if (playingSaved_) Schedule();
             feedback::Completed(this);
-        } else graph_->Cursor(seconds);
+        } else graph_->Cursor(elapsed / 1000.);
     }, playing_.GetId());
-    voice_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) { ContextChanged(); });
+    voice_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
+        preview_->ClearWave();
+        ContextChanged();
+    });
     adjust_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) { manualAdjust_ = true; ContextChanged(); });
     preview_->share->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) { ContextChanged(); });
     Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
-        if (UpdateLink()) {
-            baseline_.clear();
-            Schedule();
-        }
+        if (UpdateLink()) Schedule();
     }, linkTimer_.GetId());
-    Bind(wxEVT_CLOSE_WINDOW, [this, prefs, defaultDictionary](wxCloseEvent& e) {
+    Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent& e) {
         if (e.CanVeto() && !Confirm()) { e.Veto(); return; }
-        auto data = preview_->Settings();
-        data["tab"] = tabs_->GetSelection();
-        data["phone"] = selectedPhone_;
-        data["directory"] = directory_.u8string();
-        if (dictionary_ != defaultDictionary) data["dictionary"] = dictionary_.u8string();
-        if (manualAdjust_) {
-            data["manualAdjust"] = true;
-            data["adjust"] = adjust_->IsChecked();
-        }
-        const int index = voice_->GetSelection();
-        if (index != wxNOT_FOUND) data["voice"] = voices_[index].u8string();
-        prefs.Save(this, std::move(data));
+        SaveSettings();
         e.Skip();
     });
     const int preferredHeight = std::max(760, ToDIP(page->GetMinSize().y) + 42);
-    prefs.Restore(this, wxSize(1080, preferredHeight));
+    preview_->settings.RestoreWindow(this, wxSize(1080, preferredHeight));
     Sync();
     if (!initial.empty()) Open(initial);
     linkTimer_.Start(180);
+}
+
+bool Editor::SaveSettings() {
+    auto data = preview_->Settings();
+    data["tab"] = tabs_->GetSelection();
+    data["phone"] = selectedPhone_;
+    data["directory"] = directory_.u8string();
+    if (dictionary_ != defaultDictionary_) data["dictionary"] = dictionary_.u8string();
+    if (manualAdjust_) {
+        data["manualAdjust"] = true;
+        data["adjust"] = adjust_->IsChecked();
+    }
+    const int index = voice_->GetSelection();
+    if (index != wxNOT_FOUND) data["voice"] = voices_[index].u8string();
+    return preview_->settings.Save(this, std::move(data));
 }
 
 void Editor::BuildMenus() {
@@ -405,10 +421,15 @@ void Editor::BuildMenus() {
     file->Append(wxID_NEW, wxS("新規作成\tCtrl+N"));
     file->Append(wxID_OPEN, wxS("開く…\tCtrl+O"));
     file->Append(Folder, wxS("フォルダーを開く…\tCtrl+Shift+O"));
+    auto* recent = new wxMenu;
+    file->AppendSubMenu(recent, wxS("最近使用したファイル"));
+    preview_->settings.BindRecentMenu(recent, [this](fs::path path) { Open(path); });
     file->AppendSeparator();
     file->Append(wxID_SAVE, wxS("保存\tCtrl+S"));
     file->Append(ExpandRules, wxS("全パラメーターを展開して保存…"));
     file->Append(wxID_SAVEAS, wxS("名前を付けて保存…\tCtrl+Shift+S"));
+    file->Append(BackupHistory, wxS("バックアップ履歴…"));
+    file->Append(RecoverBackup, wxS("バックアップから復旧…"));
     file->AppendSeparator();
     file->Append(wxID_EXIT, wxS("終了"));
     menus->Append(file, wxS("ファイル(&F)"));
@@ -425,12 +446,26 @@ void Editor::BuildMenus() {
     nesora::makerui::CheckItem(settings, wxS("声の音程補正"), adjust_);
     settings->AppendSeparator();
     settings->Append(Dictionary, wxS("Open JTalk の辞書を選ぶ…"));
+    preview_->AddSettings(this, settings, [this] {
+        manualAdjust_ = false;
+        dictionary_ = defaultDictionary_;
+        const auto home = Installation();
+        directory_ = home.empty() ? fs::path{} : home / "voices";
+        if (voice_->GetSelection() != defaultVoice_) preview_->ClearWave();
+        voice_->SetSelection(defaultVoice_);
+        SelectPhone("k");
+        tabs_->SetSelection(0);
+        ContextChanged();
+    }, [this] { return SaveSettings(); });
     menus->Append(settings, wxS("設定(&S)"));
     nesora::app::AddHelp(this, menus, ui::App::Prosody,
         wxS("Ctrl+O で韻律ファイル、Ctrl+Shift+O で話し方のフォルダーを開きます。\n")
         wxS("設定を調整し、F5 または入力欄の外で Space を押すと試聴できます。\n")
         wxS("「例文」から試聴文を選べます。入力欄では Enter で読み上げ、Shift+Enter で改行します。\n")
         wxS("Shift+F5 で保存時の韻律と比較できます。停止は Esc です。\n")
+        wxS("直前に試聴した音声は Ctrl+Shift+E で WAV に書き出せます。\n")
+        wxS("「ファイル」の「バックアップ履歴」で上書き前の韻律を復元できます。\n")
+        wxS("開けない韻律は「バックアップから復旧」で元の場所を指定し、別の場所に復元できます。\n")
         wxS("元に戻すには Ctrl+Z、やり直すには Ctrl+Y または Ctrl+Shift+Z を使います。\n")
         wxS("タイトルの * は未保存の変更です。Ctrl+S で保存します。"), &engineVersion_);
     SetMenuBar(menus);
@@ -448,7 +483,9 @@ void Editor::BuildMenus() {
         switch (e.GetId()) {
         case wxID_NEW:
             if (Confirm()) {
+                preview_->ClearWave();
                 path_.clear();
+                failedOpen_.clear();
                 source_.reset();
                 fileLabel_.clear();
                 baseline_.clear();
@@ -467,6 +504,8 @@ void Editor::BuildMenus() {
                 Save(false, true);
             break;
         case wxID_SAVEAS: Save(true); break;
+        case BackupHistory: ShowBackups(); break;
+        case RecoverBackup: ShowBackups(true); break;
         case wxID_EXIT: Close(); break;
         case wxID_UNDO: History(false); break;
         case wxID_REDO: History(true); break;
@@ -506,7 +545,8 @@ void Editor::Edited() {
     preview_->SetDocument(true, doc_.Dirty());
     GetMenuBar()->Enable(wxID_UNDO, doc_.CanUndo());
     GetMenuBar()->Enable(wxID_REDO, doc_.CanRedo());
-    if (UpdateLink()) baseline_.clear();
+    GetMenuBar()->Enable(BackupHistory, !path_.empty() || !failedOpen_.empty());
+    UpdateLink();
     Schedule();
 }
 
@@ -523,6 +563,35 @@ bool Editor::Confirm() {
     if (!doc_.Dirty()) return true;
     const int answer = nesora::dialogs::Unsaved(this, DocumentName(), wxS("韻律"));
     return answer == wxID_NO || (answer == wxID_YES && Save(false));
+}
+
+void Editor::ShowBackups(bool choose) {
+    using namespace nesora::backups;
+    auto target = path_.empty() ? failedOpen_ : path_;
+    if (choose) target = ChooseOriginal(this, Kind::Prosody, failedOpen_.empty() ? target : failedOpen_);
+    if (target.empty()) return;
+    auto describe = [](const std::string& bytes) {
+        Document backup;
+        backup.Load(Json::parse(bytes));
+        const auto& rules = backup.Current();
+        auto value = [&](const char* key) {
+            const Json::json_pointer path(key);
+            return Number((rules.contains(path) ? rules : Defaults()).at(path).get<double>());
+        };
+        return wxS("基準音程 ") + value("/pitch/baseHz") + wxS(" Hz　読点の無音 ") +
+               value("/duration/pauseMs") + wxS(" ms");
+    };
+    if (choose || path_.empty()) {
+        ShowHistory(this, Kind::Prosody, target, Name(target), false, preview_->settings.backup, describe);
+        return;
+    }
+    ShowHistory(this, Kind::Prosody, path_, DocumentName(), doc_.Dirty(),
+        preview_->settings.backup, describe, [this](const std::string& bytes) {
+            doc_.Restore(Json::parse(bytes));
+            Sync();
+            feedback::Info(this, doc_.Dirty() ? wxS("韻律を復元しました。確認後に保存してください。")
+                                             : wxS("復元した韻律は保存済みの内容と同じです。"));
+        });
 }
 
 bool Editor::Save(bool saveAs, bool expand) {
@@ -548,9 +617,26 @@ bool Editor::Save(bool saveAs, bool expand) {
 
             const bool current = SameFile(path, path_);
             const auto expected = current ? source_ : ReadSnapshot(path);
-            if (!current && expected && !Overwrite(this, Name(path))) return false;
-            if (ReadSnapshot(path) == expected && WriteIfUnchanged(path, bytes, expected)) {
+            if (!current && expected) {
+                // Validate the exact bytes we will later compare before replacing.
+                try {
+                    Document destination;
+                    destination.Load(Json::parse(*expected));
+                } catch (const std::exception& e) {
+                    feedback::Error(this, wxS("韻律を上書きできません"), Text(e.what()),
+                        wxS("保存先の韻律は変更していません。別のファイル名を指定してください。"), Name(path));
+                    return false;
+                }
+                if (!Overwrite(this, Name(path))) return false;
+            }
+            if (current && expected && !prepared.Dirty() && ReadSnapshot(path) == expected &&
+                Json::parse(*expected) == prepared.Current()) return true;
+            if (nesora::backups::Save(this, nesora::backups::Kind::Prosody, path, bytes, expected,
+                                      preview_->settings.backup)) {
+                if (!current) preview_->ClearWave();
                 path_ = path;
+                failedOpen_.clear();
+                preview_->settings.Record(path);
                 directory_ = path.parent_path();
                 fileLabel_ = DocumentLabel(path);
                 source_ = bytes;
@@ -622,8 +708,10 @@ void Editor::Open(fs::path path) {
             throw std::runtime_error("voice.json または prosody.json のあるフォルダーを選択してください。");
         LoadDocument(path, fresh);
     } catch (const std::exception& e) {
+        failedOpen_ = path;
+        GetMenuBar()->Enable(BackupHistory, !path_.empty() || !failedOpen_.empty());
         feedback::Error(this, wxS("韻律を読み込めません"), Text(e.what()),
-            wxS("韻律ファイルの場所と形式を確認し、もう一度開いてください。"), Name(path));
+            wxS("場所と形式を確認してください。履歴があれば「ファイル」→「バックアップから復旧」で別の場所に復元できます。"), Name(path));
     }
 }
 
@@ -634,15 +722,20 @@ void Editor::LoadDocument(const fs::path& path, bool fresh) {
     const auto voice = path.parent_path() / "voice.json";
     const bool hasVoice = fs::is_regular_file(voice);
     doc_.Load(fresh ? Defaults() : Json::parse(*bytes));
+    failedOpen_.clear();
+    preview_->ClearWave();
     source_ = std::move(bytes);
     baseline_.clear();
     path_ = path;
     directory_ = path.parent_path();
     fileLabel_ = label;
     if (fresh) fileLabel_ += wxS(" （新規）");
+    else preview_->settings.Record(path);
     if (hasVoice) ChooseVoice(voice);
     Sync();
-    feedback::Info(this, DocumentName() + (fresh ? wxS("の韻律を作成しました。") : wxS("の韻律を読み込みました。")));
+    feedback::Info(this, DocumentName() + (fresh
+        ? wxS("の韻律を作成しました。以前の内容は「ファイル」→「バックアップから復旧」で探せます。")
+        : wxS("の韻律を読み込みました。")));
 }
 
 void Editor::ShowJson() {
@@ -713,15 +806,17 @@ void Editor::PickVoice() {
     wxFileDialog dialog(this, wxS("試聴する声を選ぶ"), Name(directory_), "voice.json",
                         "JSON (*.json)|*.json", wxFD_OPEN | wxFD_FILE_MUST_EXIST);
     if (dialog.ShowModal() != wxID_OK) return;
+    const auto previous = voice_->GetSelection();
     ChooseVoice(Path(dialog.GetPath()));
+    if (previous != voice_->GetSelection()) preview_->ClearWave();
     ContextChanged();
 }
 
 Editor::~Editor() {
     linkTimer_.Stop();
     timer_.Stop();
-    if (job_) job_->Disconnect();
-    wxSound::Stop();
+    CancelJob();
+    StopAudio();
 }
 
 void Editor::ClearLegend() {
@@ -770,7 +865,9 @@ bool Editor::UpdateLink() {
         state = exchange();
     }
     ShowLinkState(preview_->share, state);
-    return previous != link_.Peer();
+    if (previous == link_.Peer()) return false;
+    baseline_.clear();
+    return true;
 }
 
 void Editor::ContextChanged() {
@@ -779,10 +876,17 @@ void Editor::ContextChanged() {
     Schedule();
 }
 
+void Editor::CancelJob() {
+    if (!job_) return;
+    job_->Disconnect();
+    nesora::preview::Cancel(job_);
+    job_ = nullptr;
+}
+
 void Editor::Schedule() {
+    CancelJob();
     StopAudio();
-    ++generation_;
-    pending_ = false;
+    preview_->ScheduleCheck();
     timer_.StartOnce(260);
     if (voice_->GetSelection() != wxNOT_FOUND)
         voice_->SetToolTip(Name(voices_[voice_->GetSelection()]));
@@ -796,14 +900,10 @@ void Editor::Schedule() {
 }
 
 void Editor::StopAudio() {
-    const bool active = preview_->stop->IsEnabled();
-    if (!sound_ && !active) return;
-    if (active) feedback::Stopped(this);
+    if (!preview_->stop->IsThisEnabled()) return;
+    feedback::Stopped(this);
     playing_.Stop();
     graph_->Cursor(-1);
-    wxSound::Stop();
-    sound_.reset();
-    wave_.clear();
     preview_->SetRunning(false);
 }
 
@@ -813,20 +913,16 @@ void Editor::Stop() {
 
 void Editor::Start(bool listen, bool saved) {
     timer_.Stop();
-    if (UpdateLink()) baseline_.clear();
+    CancelJob();
+    // Auto-analysis can observe a new peer after the status timer has fired.
+    // Refresh here, since the next link poll will see an unchanged snapshot.
+    const bool linkChanged = UpdateLink();
+    if (listen || linkChanged) preview_->CheckEnvironment();
     if (listen) {
         StopAudio();
-        ++generation_;
         preview_->SetRunning(true);
         feedback::Synthesizing(this);
     }
-    if (job_) {
-        pending_ = true;
-        pendingAudio_ = listen;
-        pendingSaved_ = saved;
-        return;
-    }
-    pending_ = false;
     const auto index = voice_->GetSelection();
     auto text = preview_->input->GetValue();
     text.Trim().Trim(false);
@@ -850,21 +946,19 @@ void Editor::Start(bool listen, bool saved) {
         failure_->GetParent()->Layout();
     }
     try {
-        job_ = PreviewJob::Start(request, [this, listen, saved, id = generation_](Result result) {
-            Finished(std::move(result), listen, saved, id);
+        const nesora::makerui::PreviewSource source{voice_->GetStringSelection(),
+            saved ? wxS("保存時の韻律") : wxS("現在の韻律"), text, !link_.Peer().empty()};
+        job_ = PreviewJob::Start(request, [this, listen, saved, source](Result result) {
+            Finished(std::move(result), listen, saved, source);
         });
     } catch (const std::exception& e) {
         PreviewFailed(Text(e.what()), listen);
     }
 }
 
-void Editor::Finished(Result result, bool listen, bool saved, unsigned generation) {
+void Editor::Finished(Result result, bool listen, bool saved,
+                      const nesora::makerui::PreviewSource& source) {
     job_ = nullptr;
-    if (pending_) {
-        Start(pendingAudio_, pendingSaved_);
-        return;
-    }
-    if (generation != generation_) return;
     readout_->SetLabel({});
     if (!result.error.empty() || result.data.empty() || (listen && result.wave.empty())) {
         PreviewFailed(result.error.empty() ? wxString(wxS("本体から処理結果を取得できませんでした。")) : result.error, listen);
@@ -885,11 +979,8 @@ void Editor::Finished(Result result, bool listen, bool saved, unsigned generatio
     const auto seconds = result.data.at("frame_seconds").get<double>() * result.data.at("f0").size();
     detail_->SetLabel((saved ? wxString(wxS("保存時")) : wxString(wxS("現在の設定")))
                      + wxString::Format(wxS("    %.2f 秒"), seconds));
-    if (!result.wave.empty()) {
-        sound_.reset();
-        wave_ = std::move(result.wave);
-        sound_ = std::make_unique<wxSound>(wave_.size(), wave_.data());
-        if (!sound_->IsOk() || !sound_->Play(wxSOUND_ASYNC)) {
+    if (listen) {
+        if (!preview_->PlayWave(std::move(result.wave), source)) {
             preview_->SetRunning(false);
             feedback::PlaybackError(this, DocumentName());
         } else {

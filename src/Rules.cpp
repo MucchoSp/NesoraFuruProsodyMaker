@@ -149,6 +149,12 @@ void Document::Load(Json settings) {
     FinishEdit();
 }
 
+void Document::Restore(Json settings) {
+    nesora::NormalizeProsody(settings);
+    Validate(settings);
+    Push(std::move(settings), {});
+}
+
 void Document::MarkSaved() {
     saved_ = current_;
     FinishEdit();

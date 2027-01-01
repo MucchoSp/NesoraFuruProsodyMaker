@@ -1,6 +1,8 @@
 #include "Preview.h"
 #include <NesoraMakerEngine.h>
-#include <NesoraWave.h>
+#include <NesoraPreviewDictionary.h>
+#include <NesoraPreviewPcm.h>
+#include <NesoraPreviewRules.h>
 #include <memory>
 #include <wx/dynlib.h>
 #include <wx/filename.h>
@@ -9,7 +11,9 @@
 #include <wx/utils.h>
 
 namespace {
+#ifndef _WIN32
 fs::path Exe() { return Path(wxStandardPaths::Get().GetExecutablePath()); }
+#endif
 
 bool File(const fs::path& p) {
     std::error_code ec;
@@ -33,10 +37,9 @@ F Api(wxDynamicLibrary& dll, const char* name) {
     return reinterpret_cast<F>(address);
 }
 
-Json Render(const fs::path& file) {
-    const auto request = Json::parse(ReadFile(file));
+Json Render(const Json& request, std::string& wave, [[maybe_unused]] const fs::path& file = {}) {
     const auto text = request.at("text").get<std::string>();
-    if (text.empty() || text.size() > 1023)
+    if (text.empty() || text.find('\0') != std::string::npos || text.size() > 1023)
         throw std::runtime_error("試聴文を 1 ～ 1023 バイトで入力してください。");
     const auto dict = fs::u8path(request.at("dictionary").get<std::string>());
     if (!dict.is_absolute() || !File(dict / "sys.dic"))
@@ -63,9 +66,17 @@ Json Render(const fs::path& file) {
     if (!engine || !prosody) throw std::runtime_error("音諳ふるを初期化できません。");
     auto* h = engine.get();
     auto* p = prosody.get();
+#ifdef _WIN32
+    nesora::preview::WithRules(request.at("rules").dump(), [&](const std::string& path) {
+        nesora::preview::WithDictionary(dict, [&](const char* directory) {
+            check(NESORA(set_rule_analyzer_from_file)(h, directory, path.c_str()));
+        });
+    });
+#else
     const auto snapshot = Part(file, ".rules");
     Write(snapshot, request.at("rules").dump());
-    check(NESORA(set_rule_analyzer_from_file)(h, dict.string().c_str(), snapshot.u8string().c_str()));
+    check(NESORA(set_rule_analyzer_from_file)(h, dict.c_str(), snapshot.u8string().c_str()));
+#endif
     const bool aques = request.at("aques").get<bool>();
     const bool adjust = request.at("adjust").get<bool>();
     const bool sound = request.at("sound").get<bool>();
@@ -96,10 +107,7 @@ Json Render(const fs::path& file) {
         check(NESORA(synthesize_not_adjust_pitch)(h, p, w));
         const auto count = NESORA(wave_get_sample_count)(w);
         const auto samples = NESORA(wave_get_samples)(w);
-        if (!count || !samples || !std::all_of(samples, samples + count, [](double s) { return std::isfinite(s); }))
-            throw std::runtime_error("有効な波形を生成できませんでした。");
-        if (!writeWavFile(Part(file, ".wav"), std::vector<double>(samples, samples + count), NESORA(wave_get_sample_rate)(w)))
-            throw std::runtime_error("試聴用の WAV を作成できません。");
+        wave = nesora::preview::Pcm(samples, count, NESORA(wave_get_sample_rate)(w));
     }
 #undef NESORA
     return result;
@@ -110,10 +118,21 @@ fs::path Installation() {
     return nesora::maker::Installation();
 }
 
+#ifdef _WIN32
+int RunMemoryPreview(const wxString& token) {
+    return nesora::preview::Channel::Run(token, [](const std::string& json, std::string& wave) {
+        return Render(Json::parse(json), wave).dump();
+    });
+}
+#endif
+
 int RunPreview(const fs::path& file) {
     wxLogNull quiet;
     try {
-        Write(Part(file, ".out"), Render(file).dump());
+        std::string wave;
+        const auto data = Render(Json::parse(ReadFile(file)), wave, file);
+        if (!wave.empty()) Write(Part(file, ".wav"), wave);
+        Write(Part(file, ".out"), data.dump());
         return 0;
     } catch (const std::exception& e) {
         try { Write(Part(file, ".error"), e.what()); } catch (...) {}
@@ -124,6 +143,9 @@ int RunPreview(const fs::path& file) {
 PreviewJob* PreviewJob::Start(const Json& request, Callback done) {
     auto job = std::make_unique<PreviewJob>();
     job->done_ = std::move(done);
+#ifdef _WIN32
+    job->Launch(request.dump());
+#else
     const auto temp = wxFileName::CreateTempFileName("nesora-prosody-");
     if (temp.empty()) throw std::runtime_error("作業用ファイルを作成できません。");
     job->file_ = Path(temp);
@@ -132,6 +154,7 @@ PreviewJob* PreviewJob::Start(const Json& request, Callback done) {
     const wchar_t* args[] = {exe.wc_str(), L"--preview", temp.wc_str(), nullptr};
     if (!wxExecute(args, wxEXEC_ASYNC | wxEXEC_HIDE_CONSOLE, job.get()))
         throw std::runtime_error("試聴用プロセスを起動できません。");
+#endif
     return job.release();
 }
 
@@ -140,18 +163,30 @@ void PreviewJob::OnTerminate(int, int status) {
     if (!done_) return;
     Result result;
     try {
+#ifdef _WIN32
+        auto reply = Receive(status);
+        if (reply.report.empty()) result.error = wxS("試聴用プロセスから結果を取得できませんでした。");
+        else if (status) result.error = Text(reply.report);
+        else {
+            result.data = Json::parse(reply.report);
+            result.wave = std::move(reply.wave);
+        }
+#else
         if (File(Part(file_, ".error"))) result.error = Text(ReadFile(Part(file_, ".error")));
         else if (status != 0) result.error = wxS("合成に失敗しました。声と辞書の設定をご確認ください。");
         else {
             result.data = Json::parse(ReadFile(Part(file_, ".out")));
             if (File(Part(file_, ".wav"))) result.wave = ReadFile(Part(file_, ".wav"));
         }
+#endif
     } catch (const std::exception& e) { result.error = Text(e.what()); }
     done_(std::move(result));
 }
 
 PreviewJob::~PreviewJob() {
+#ifndef _WIN32
     if (file_.empty()) return;
     std::error_code ec;
     for (auto ext : {"", ".out", ".error", ".rules", ".wav"}) fs::remove(Part(file_, ext), ec);
+#endif
 }

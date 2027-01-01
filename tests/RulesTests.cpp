@@ -35,6 +35,19 @@ int main() {
         Expect(doc.Current() == Defaults() && !doc.CanRedo(), "Reset");
         doc.Undo();
         Expect(!doc.Dirty(), "Undo reset");
+        auto saved = doc.Saved();
+        doc.Restore(Json::parse(R"({"version":1,"pitch":{"baseHz":226}})"));
+        Expect(doc.Dirty() && doc.Saved() == saved && base.Read(doc.Current()) == 226 &&
+               doc.Current().at("formatVersion") == 1, "restore must not replace saved state");
+        doc.Undo();
+        Expect(doc.Current() == saved && !doc.Dirty(), "undo restore");
+        doc.Redo();
+        Expect(doc.Dirty() && base.Read(doc.Current()) == 226, "redo restore");
+        doc.Undo();
+        bool invalid = false;
+        try { doc.Restore(Json::parse(R"({"pitch":{"baseHz":-1}})")); }
+        catch (const std::invalid_argument&) { invalid = true; }
+        Expect(invalid && !doc.Dirty() && doc.CanRedo(), "bad backup changed document history");
         for (const auto* text : {"null", "[]", R"({"type":"hts"})", R"({"version":2})", R"({"formatVersion":2})", R"({"version":1,"formatVersion":2})",
              R"({"duration":{"phoneMs":{"K":80}}})", R"({"pitch":{"baseHz":"200"}})",
              R"({"pitch":{"lowSt":-25}})", R"({"duration":{"compensation":1.2}})",
